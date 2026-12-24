@@ -1,3 +1,6 @@
+> This is a work in progress and not yet fully tested. I don't recommend you use this if you are not me.
+
+
 # HTML Slack Mock Driver for Laravel
 
 An `html` driver for Laravel's Slack notifications. Like the `log` mail driver, it sends nothing: it renders the conversation, with threads, as one Slack-style HTML page. Your notifications need no changes, and neither a token nor a webhook URL is needed.
