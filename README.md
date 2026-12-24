@@ -82,6 +82,8 @@ Some apps call Slack's Web API with Laravel's Http client instead of sending a n
 
 The mock answers before any `Http::fake()` stub, so these calls render even when a test fakes `slack.com/api/*`. Every other method, such as `oauth.v2.access`, goes on to your fakes, or to Slack when nothing fakes it. Errors come back as HTTP 200 with `ok: false`, as in Slack.
 
+![A thread whose reply is an ephemeral prompt, only visible to the person who asked](docs/ephemeral.png)
+
 ## Test
 
 `SlackMock::enable()` switches to the `html` driver for the current test:
