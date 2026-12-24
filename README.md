@@ -7,6 +7,8 @@ An `html` driver for Laravel's Slack notifications. Like the `log` mail driver, 
 
 The driver replaces only the HTTP transport under [`laravel/slack-notification-channel`](https://github.com/laravel/slack-notification-channel). The channel still builds and sends each payload, so the page shows what Slack would receive. Bot API and webhook routes both work.
 
+![A bot's order notification in a channel, with the thread of replies open beside it](docs/thread.png)
+
 ## Install
 
 Requires PHP 8.4+ and Laravel 13. The package is not on Packagist, so add its repository first:
@@ -88,6 +90,14 @@ Give each test its own temporary directory, because parallel tests would share t
 ## What the page shows
 
 It draws every block and element the Slack channel package can build, legacy attachments, Slack markup, mentions, dates, and emoji. It opens on the newest message's channel and thread; add `#<ts>` or `#<channel>` to the URL to open another.
+
+Buttons with a confirmation open their dialog:
+
+![A dialog asking to confirm cancelling an order](docs/confirm.png)
+
+Messages sent to a webhook, including legacy attachments, appear in their own channel:
+
+![A webhook alert with a colored bar, fields and a footer](docs/webhook.png)
 
 It does not draw link previews, custom workspace emoji, metadata, or `link_names`. Open a message's Payload to read those. Block types the channel package cannot build show a red "cannot draw" box. Buttons and menus open but send nothing back to the app.
 
