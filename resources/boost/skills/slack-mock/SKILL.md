@@ -19,6 +19,7 @@ php artisan slack-mock:post "Can you resend that?" --as="Dana Reyes" --thread=la
 - `slack-mock:post` prints the `ts`. Without `--as` it posts as the app. `--blocks=file.json` takes Block Kit Builder JSON, for a message no notification sends yet.
 - A notification replies in a thread with `->threadTimestamp($ts)`. Feature code reads the `ts` of a sent message from `NotificationSent::$response->json('ts')`. Webhooks return no `ts`, as in Slack.
 - An unknown `thread_ts`, or a reply's own `ts`, fails with `thread_not_found`.
+- Code that calls the Web API itself with the Http client renders too: `chat.postMessage`, `chat.postEphemeral` (marked "Only visible to"), and `reactions.add`/`reactions.remove`. The mock answers them before any `Http::fake()` stub; other methods go on to the fakes.
 
 ## In a Pest test
 
@@ -31,7 +32,7 @@ $slack->post('Yes, go ahead', as: 'Dana Reyes', thread: $slack->latestThread());
 expect($slack->messages()->last()['payload'])->...
 ```
 
-Pass a temporary directory, because parallel tests share the default one. `Notification::fake()` stops notifications before they reach the mock; undo it first if the suite fakes notifications globally.
+To answer a person's message, post it first with `$slack->post($text, as: 'Dana Reyes', channel: 'C0HELP')` and hand its `ts` to the code that handles the Slack event. Pass a temporary directory, because parallel tests share the default one. `Notification::fake()` stops notifications before they reach the mock; undo it first if the suite fakes notifications globally.
 
 ## Share it
 

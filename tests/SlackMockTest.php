@@ -241,3 +241,66 @@ it('refuses to send when the driver name is unknown', function () {
         ->toThrow(InvalidArgumentException::class, 'Slack driver [htlm] is not supported');
     Http::assertNothingSent();
 });
+
+it('answers the app\'s own Web API calls ahead of its Http fakes, in JSON or form encoding', function () {
+    Http::fake(['slack.com/api/*' => Http::response(['ok' => true, 'from' => 'fake'])]);
+    $question = $this->slack->post('<@UBOT> how many dogs?', as: 'Dana Reyes', channel: 'C0HELP');
+    $api = fn (string $method, array $data, bool $form = false) => ($form ? Http::asForm() : Http::acceptJson())
+        ->withToken('xoxb-workspace-token')
+        ->post("https://slack.com/api/{$method}", $data)
+        ->json();
+
+    $reply = $api('chat.postMessage', ['channel' => 'C0HELP', 'text' => '*12* dogs', 'thread_ts' => $question['ts']]);
+    $ephemeral = $api('chat.postEphemeral', ['channel' => 'C0HELP', 'user' => 'U0DANA', 'text' => 'Connect first', 'thread_ts' => $question['ts']], form: true);
+    $other = $api('oauth.v2.access', ['code' => 'abc']);
+
+    expect($reply)->toMatchArray(['ok' => true, 'channel' => 'C0HELP', 'ts' => $this->slack->messages()[1]['ts']])
+        ->and($ephemeral)->toBe(['ok' => true, 'message_ts' => $this->slack->messages()[2]['ts']])
+        ->and($other)->toBe(['ok' => true, 'from' => 'fake'])
+        ->and($this->slack->messages()->pluck('ephemeral')->all())->toBe([null, null, true])
+        ->and(slackTexts($this->slack, '[data-thread-pane] .message-main > .text'))->toBe(['@UBOT how many dogs?', '12 dogs', 'Connect first'])
+        ->and(slackTexts($this->slack, '[data-thread-pane] .ephemeral'))->toBe(['👁 Only visible to @U0DANA'])
+        // Slack counts neither the parent nor an ephemeral message as a reply.
+        ->and(slackTexts($this->slack, '[data-thread-pane] .separator'))->toBe(['1 reply'])
+        ->and(slackTexts($this->slack, '.channel .open-thread'))->toBe(['1 reply']);
+    Http::assertSentCount(1);
+});
+
+it('shows the app\'s reactions until it removes them, with Slack\'s errors', function () {
+    $question = $this->slack->post('How many cats?', as: 'Dana Reyes', channel: 'C0HELP');
+    $ephemeral = $this->slack->callWebApi('chat.postEphemeral', ['channel' => 'C0HELP', 'user' => 'U0DANA', 'text' => 'Only you']);
+    $react = fn (string $method, string $name = 'hourglass_flowing_sand', ?string $ts = null, string $channel = 'C0HELP') => $this->slack
+        ->callWebApi($method, ['channel' => $channel, 'timestamp' => $ts ?? $question['ts'], 'name' => $name]);
+
+    expect($react('reactions.add'))->toBe(['ok' => true])
+        ->and($react('reactions.add', ':eyes:'))->toBe(['ok' => true])
+        ->and($react('reactions.add'))->toBe(['ok' => false, 'error' => 'already_reacted'])
+        ->and(slackTexts($this->slack, '.channel .reaction'))->toBe(['⏳ 1', '👀 1'])
+        ->and($react('reactions.remove'))->toBe(['ok' => true])
+        ->and($react('reactions.remove'))->toBe(['ok' => false, 'error' => 'no_reaction'])
+        ->and($react('reactions.add', ts: '1.000009'))->toBe(['ok' => false, 'error' => 'message_not_found'])
+        ->and($react('reactions.add', channel: 'C0OTHER'))->toBe(['ok' => false, 'error' => 'message_not_found'])
+        ->and($react('reactions.add', ts: $ephemeral['message_ts']))->toBe(['ok' => false, 'error' => 'message_not_found'])
+        ->and(slackTexts($this->slack, '.channel .reaction'))->toBe(['👀 1'])
+        ->and($this->slack->messages()->first())->toMatchArray(['reactions' => ['eyes'], 'payload' => ['channel' => 'C0HELP', 'text' => 'How many cats?']])
+        ->and($this->slack->callWebApi('chat.postMessage', ['channel' => 'C0HELP', 'text' => 'Lost', 'thread_ts' => $ephemeral['message_ts']]))
+        ->toBe(['ok' => false, 'error' => 'thread_not_found'])
+        ->and($this->slack->callWebApi('chat.postEphemeral', ['channel' => 'C0HELP', 'text' => 'Nobody']))
+        ->toBe(['ok' => false, 'error' => 'user_not_found']);
+});
+
+it('lets the app\'s Web API calls reach Slack unless the html driver is on', function (string $environment, string $driver, bool $reachesSlack) {
+    Http::fake(['slack.com/*' => Http::response(['ok' => true])]);
+    app()->detectEnvironment(fn (): string => $environment);
+    config(['slack-notifications.driver' => $driver]);
+
+    Http::post('https://slack.com/api/chat.postMessage', ['channel' => 'C0HELP', 'text' => 'Hi']);
+    Http::post('https://example.com/api/chat.postMessage', ['channel' => 'C0HELP', 'text' => 'Not Slack']);
+
+    Http::assertSentCount($reachesSlack ? 2 : 1);
+    expect($this->slack->messages())->toHaveCount($reachesSlack ? 0 : 1);
+})->with([
+    'html' => ['local', 'html', false],
+    'slack' => ['local', 'slack', true],
+    'html in production' => ['production', 'html', true],
+]);

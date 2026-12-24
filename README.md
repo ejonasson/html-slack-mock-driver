@@ -70,6 +70,18 @@ Event::listen(function (NotificationSent $event) {
 
 A `ts` that does not start a thread in that channel fails with `thread_not_found`. Slack is more lenient; the mock is strict so a feature that stores the wrong `ts` fails early. Webhooks return no `ts`, as in Slack.
 
+## Call the Web API yourself
+
+Some apps call Slack's Web API with Laravel's Http client instead of sending a notification, for example to answer a Slack event with a workspace's own bot token. With the `html` driver these calls render too:
+
+| Method | Mock |
+| --- | --- |
+| `chat.postMessage` | Posts the message and returns its `ts`, as a notification does. |
+| `chat.postEphemeral` | Posts the message marked "Only visible to" its `user`, and returns `message_ts`. It does not count as a thread reply, and it cannot start a thread or take a reaction. |
+| `reactions.add`, `reactions.remove` | Adds or removes the app's reaction under the message. They fail with `message_not_found`, `already_reacted` or `no_reaction`, as in Slack. |
+
+The mock answers before any `Http::fake()` stub, so these calls render even when a test fakes `slack.com/api/*`. Every other method, such as `oauth.v2.access`, goes on to your fakes, or to Slack when nothing fakes it. Errors come back as HTTP 200 with `ok: false`, as in Slack.
+
 ## Test
 
 `SlackMock::enable()` switches to the `html` driver for the current test:
@@ -83,6 +95,15 @@ $user->notify(new SomeNotification);
 $slack->post('Yes, go ahead', as: 'Dana Reyes', thread: $slack->latestThread());
 
 expect($slack->messages()->last()['payload']['text'])->toBe('Yes, go ahead');
+```
+
+To answer a person's message, post it first and use its `ts` as the event your code handles:
+
+```php
+$question = $slack->post('<@U0BOT> how many dogs?', as: 'Dana Reyes', channel: 'C0HELP');
+
+// Your handler for Slack's app_mention event, which replies with chat.postMessage in the thread.
+AnswerSlackMention::dispatch(['channel' => 'C0HELP', 'ts' => $question['ts'], 'text' => $question['payload']['text']]);
 ```
 
 Give each test its own temporary directory, because parallel tests would share the default one. `Notification::fake()` stops notifications before they reach the mock, so do not combine them.
