@@ -19,6 +19,7 @@ php artisan slack-mock:post "Can you resend that?" --as="Dana Reyes" --thread=la
 - `slack-mock:post` prints the `ts`. Without `--as` it posts as the app. `--blocks=file.json` takes Block Kit Builder JSON, for a message no notification sends yet.
 - A notification replies in a thread with `->threadTimestamp($ts)`. Feature code reads the `ts` of a sent message from `NotificationSent::$response->json('ts')`. Webhooks return no `ts`, as in Slack.
 - An unknown `thread_ts`, or a reply's own `ts`, fails with `thread_not_found`.
+- Code that calls the Web API itself with the `Http` client renders too: `chat.postMessage`, `chat.postEphemeral`, `chat.update`, `chat.delete`, `reactions.add`, `reactions.remove`, `views.open`, `views.push` and `views.update`. The mock answers before any `Http::fake()` stub. Other `chat.*`, `files.*`, `reactions.*` and `views.*` methods return `unknown_method`; the rest, such as `oauth.v2.access`, go on to the fakes or to Slack.
 
 ## Click buttons and menus
 
@@ -30,7 +31,7 @@ php artisan slack-mock:click assign_team --value=support
 ```
 
 - The argument is an `action_id` or the visible text. `--message=<ts>` and `--block=<block_id>` narrow it. A response other than 2xx fails the command.
-- The app's replies through `Http` to the `response_url`, `chat.postMessage`, `chat.postEphemeral`, `chat.update`, `chat.delete`, `views.open`, `views.push` and `views.update` change the conversation. Other methods return `unknown_method`.
+- The app's posts through `Http` to the `response_url` change the conversation, as its Web API calls do.
 - Requests from a Slack SDK or raw Guzzle are not caught and can reach Slack. Check how the app calls Slack before clicking.
 - A person can click at `/slack-mock` in the running app, in the `local` and `testing` environments only.
 
@@ -61,7 +62,7 @@ $slack->click('approve', as: 'Dana Reyes');
 expect($slack->messages()->last()['payload'])->...
 ```
 
-Pass a temporary directory, because parallel tests share the default one. `Notification::fake()` stops notifications before they reach the mock; undo it first if the suite fakes notifications globally.
+To answer a person's message, post it first with `$slack->post($text, as: 'Dana Reyes', channel: 'C0HELP')` and hand its `ts` to the code that handles the Slack event. Pass a temporary directory, because parallel tests share the default one. `Notification::fake()` stops notifications before they reach the mock; undo it first if the suite fakes notifications globally.
 
 ## Share it
 

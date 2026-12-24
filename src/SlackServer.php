@@ -23,16 +23,22 @@ class SlackServer
 {
     private const array CONTENT = ['text', 'blocks', 'attachments'];
 
+    /** Methods that change a conversation. The mock refuses the ones it cannot perform, so they never reach a real channel. */
+    private const array CONVERSATION_METHODS = ['chat.', 'files.', 'reactions.', 'views.'];
+
     private const int RESPONSE_URL_LIFETIME = 30 * 60;
 
     public function __construct(private readonly SlackMock $slack)
     {
     }
 
+    /**
+     * Whether the mock answers a request. Others, such as oauth.v2.access, go on to the app's fakes or to Slack.
+     */
     public static function handles(UriInterface $uri): bool
     {
         return $uri->getHost() === 'hooks.slack.com'
-            || ($uri->getHost() === 'slack.com' && str_starts_with($uri->getPath(), '/api/'));
+            || ($uri->getHost() === 'slack.com' && Str::startsWith(Str::after($uri->getPath(), '/api/'), self::CONVERSATION_METHODS));
     }
 
     public static function responseUrl(string $channel, string $ts, string $userId): string
@@ -88,7 +94,11 @@ class SlackServer
                 return ['channel' => $message['channel'], 'ts' => $message['ts'], 'message' => $message['payload']];
 
             case 'chat.postEphemeral':
-                $message = $this->slack->record($body, visibleTo: SlackUser::name((string) ($body['user'] ?? '')));
+                if (blank($body['user'] ?? null)) {
+                    throw new InvalidArgumentException('user_not_found');
+                }
+
+                $message = $this->slack->record($body, visibleTo: SlackUser::name((string) $body['user']));
 
                 return ['message_ts' => $message['ts']];
 
@@ -107,6 +117,12 @@ class SlackServer
                 $message = $this->delete($body['ts']);
 
                 return ['channel' => $message['channel'], 'ts' => $message['ts']];
+
+            case 'reactions.add':
+            case 'reactions.remove':
+                $this->react($body, add: $method === 'reactions.add');
+
+                return [];
 
             case 'views.open':
             case 'views.push':
@@ -167,6 +183,34 @@ class SlackServer
             ...$message,
             'payload' => [...Arr::except($message['payload'], $dropped), ...Arr::only($body, self::CONTENT)],
         ]);
+    }
+
+    /**
+     * Adds or removes the app's reaction. Like Slack, a message takes one of each emoji from the app.
+     *
+     * @param  array<string, mixed>  $body
+     */
+    private function react(array $body, bool $add): void
+    {
+        $name = trim((string) ($body['name'] ?? ''), ':');
+
+        if ($name === '') {
+            throw new InvalidArgumentException('no_reaction');
+        }
+
+        $this->slack->change((string) ($body['timestamp'] ?? ''), function (array $message) use ($body, $name, $add): array {
+            if (isset($message['visible_to']) || $message['channel'] !== Str::ltrim((string) ($body['channel'] ?? ''), '#')) {
+                throw new InvalidArgumentException('message_not_found');
+            }
+
+            $reactions = $message['reactions'] ?? [];
+
+            if ($add === in_array($name, $reactions, true)) {
+                throw new InvalidArgumentException($add ? 'already_reacted' : 'no_reaction');
+            }
+
+            return [...$message, 'reactions' => $add ? [...$reactions, $name] : array_values(array_diff($reactions, [$name]))];
+        });
     }
 
     /** @return RecordedMessage */

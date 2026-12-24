@@ -21,7 +21,7 @@ use Psr\Http\Message\RequestInterface;
  * Stands in for Slack's servers. The package's own channels still build and send every
  * payload; only their HTTP transport is replaced, so what renders is what Slack would get.
  *
- * @phpstan-type RecordedMessage array{ts: string, channel: string, user: string|null, payload: array<string, mixed>, visible_to?: string, state?: array<string, array<string, array<string, mixed>>>, deleted?: bool}
+ * @phpstan-type RecordedMessage array{ts: string, channel: string, user: string|null, payload: array<string, mixed>, visible_to?: string, state?: array<string, array<string, array<string, mixed>>>, reactions?: list<string>, deleted?: bool}
  *
  * @phpstan-import-type ModalData from Modals
  */

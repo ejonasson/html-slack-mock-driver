@@ -70,6 +70,25 @@ Event::listen(function (NotificationSent $event) {
 
 A `ts` that does not start a thread in that channel fails with `thread_not_found`. Slack is more lenient; the mock is strict so a feature that stores the wrong `ts` fails early. Webhooks return no `ts`, as in Slack.
 
+## Call the Web API yourself
+
+Some apps call Slack with Laravel's `Http` client instead of sending a notification, for example to answer a Slack event with a workspace's own bot token. With the `html` driver these calls change the mock conversation:
+
+| Call | Effect |
+| --- | --- |
+| `chat.postMessage` | Adds a message and returns its `ts`, as a notification does. |
+| `chat.postEphemeral` | Adds a message only its `user` can see, and returns `message_ts`. It does not count as a reply, and it cannot start a thread or take a reaction. |
+| `chat.update`, `chat.delete` | Changes a message the app posted. |
+| `reactions.add`, `reactions.remove` | Adds or removes the app's reaction. They fail with `message_not_found`, `already_reacted` or `no_reaction`, as in Slack. |
+| `views.open`, `views.push`, `views.update` | Shows or changes a [modal](#open-modals). |
+| Any other `chat.*`, `files.*`, `reactions.*` or `views.*` method | Fails with `unknown_method`, so it cannot reach a real channel. |
+
+The mock answers before any `Http::fake()` stub, so these calls render even when a test fakes `slack.com/api/*`. Other methods, such as `oauth.v2.access`, go on to your fakes, **or to Slack when nothing fakes them**. Errors come back as HTTP 200 with `ok: false`, as in Slack.
+
+**Requests made with a Slack SDK or with Guzzle directly are not caught and can reach Slack.**
+
+![A thread whose reply is an ephemeral prompt, only visible to the person who asked](docs/ephemeral.png)
+
 ## Click buttons and menus
 
 Tell the mock which route in your app receives Slack's interactions, and the secret that route checks:
@@ -92,17 +111,7 @@ The first argument is a control's `action_id` or the text on it. The newest mess
 
 Your route receives the signed `block_actions` request Slack would send. As with real Slack, it must be exempt from CSRF protection. A response other than 2xx is reported as an error.
 
-While the driver is `html`, calls your app makes to Slack with Laravel's `Http` client change the mock conversation instead:
-
-| Call | Effect |
-| --- | --- |
-| The click's `response_url` | Replaces or deletes the message, or adds one. New messages are visible only to the person who clicked unless `response_type` is `in_channel`. |
-| `chat.postMessage`, `chat.postEphemeral` | Adds a message. |
-| `chat.update`, `chat.delete` | Changes a message the app posted. |
-| `views.open`, `views.push`, `views.update` | Shows or changes a modal. |
-| Any other Web API method | Fails with `unknown_method`. |
-
-**Requests made with a Slack SDK or with Guzzle directly are not caught and can reach Slack.**
+Your app can answer with [Web API calls](#call-the-web-api-yourself), or by posting to the click's `response_url` with the `Http` client. That replaces or deletes the message, or adds one. New messages are visible only to the person who clicked unless `response_type` is `in_channel`.
 
 `/slack-mock` exists only when the app environment is `local` or `testing`, because anyone who opens it can click as anyone. `index.html` is a copy to share: it shows the result of clicks, but its own buttons do nothing.
 
@@ -168,6 +177,15 @@ expect($slack->modal()['errors'])->toHaveKey('refund_on');
 ```
 
 `submit()` throws when Slack itself would refuse the submission, such as for an empty required field.
+
+To answer a person's message, post it first and use its `ts` as the event your code handles:
+
+```php
+$question = $slack->post('<@U0BOT> how many dogs?', as: 'Dana Reyes', channel: 'C0HELP');
+
+// Your handler for Slack's app_mention event, which replies with chat.postMessage in the thread.
+AnswerSlackMention::dispatch(['channel' => 'C0HELP', 'ts' => $question['ts'], 'text' => $question['payload']['text']]);
+```
 
 Give each test its own temporary directory, because parallel tests would share the default one. `Notification::fake()` stops notifications before they reach the mock, so do not combine them.
 

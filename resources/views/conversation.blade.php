@@ -55,6 +55,9 @@
         .payload[open] { flex-basis: 100%; }
         .payload summary { color: #868686; cursor: pointer; text-align: right; }
         .payload pre { max-height: 320px; overflow: auto; }
+        .reactions { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 4px; }
+        .reaction { display: inline-flex; align-items: center; gap: 4px; padding: 0 6px; border: 1px solid #e8e8e8; border-radius: 12px; background: #f8f8f8; font-size: 15px; line-height: 22px; }
+        .reaction > span { color: #616061; font-size: 11px; font-weight: 700; }
         .open-thread { margin-top: 4px; padding: 4px 8px; border: 1px solid transparent; border-radius: 6px; background: none; color: #1264a3; font-size: 13px; font-weight: 700; cursor: pointer; }
         .open-thread:hover { border-color: #ddd; background: #fff; }
 
@@ -173,7 +176,8 @@
                 <button type="button" data-close-thread aria-label="Close thread">&times;</button>
             </h2>
             @include('slack-mock::message', ['message' => $parent, 'replies' => null, 'broadcastFrom' => null, 'broadcastTo' => null])
-            <div class="separator">{{ $replies[$parent['ts']]->count() }} {{ Str::plural('reply', $replies[$parent['ts']]->count()) }}</div>
+            @php($replyCount = $replies[$parent['ts']]->reject(fn (array $reply): bool => isset($reply['visible_to']))->count())
+            <div class="separator">{{ $replyCount > 0 ? $replyCount.' '.Str::plural('reply', $replyCount) : '' }}</div>
             @foreach ($replies[$parent['ts']] as $reply)
                 @include('slack-mock::message', [
                     'message' => $reply,

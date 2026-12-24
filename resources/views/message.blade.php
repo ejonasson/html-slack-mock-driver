@@ -1,5 +1,6 @@
 @php
     use Ejonasson\SlackMock\SlackMarkup;
+    use Ejonasson\SlackMock\SlackUser;
 
     // Slack keeps a deleted message only as a placeholder above its replies.
     $payload = isset($message['deleted']) ? ['text' => '_This message was deleted._'] : $message['payload'];
@@ -10,6 +11,9 @@
     $autoLink = ($payload['parse'] ?? null) !== 'none';
     $blocks = $payload['blocks'] ?? [];
     $state = $message['state'] ?? [];
+    $reactions = isset($message['deleted']) ? [] : $message['reactions'] ?? [];
+    // Slack leaves ephemeral messages out of a thread's reply count.
+    $replyCount = $replies?->reject(fn (array $reply): bool => isset($reply['visible_to']))->count();
 @endphp
 <article class="message" data-ts="{{ $message['ts'] }}">
     @if (isset($payload['icon_url']))
@@ -33,7 +37,7 @@
         </header>
 
         @isset($message['visible_to'])
-            <div class="muted">Only visible to {{ $message['visible_to'] }}</div>
+            <div class="muted ephemeral"><span aria-hidden="true">👁</span> Only visible to {{ SlackMarkup::render('<@'.SlackUser::id($message['visible_to']).'>') }}</div>
         @endisset
 
         @if ($broadcastFrom)
@@ -53,13 +57,21 @@
             @include('slack-mock::attachment')
         @endforeach
 
+        @if ($reactions !== [])
+            <div class="reactions">
+                @foreach ($reactions as $reaction)
+                    <span class="reaction" title=":{{ $reaction }}:">{{ SlackMarkup::emoji($reaction) ?? ":{$reaction}:" }} <span>1</span></span>
+                @endforeach
+            </div>
+        @endif
+
         @if ($broadcastTo)
             <div class="muted">Also sent to # {{ $broadcastTo }}</div>
         @endif
 
         @if ($replies || $broadcastFrom)
             <button type="button" class="open-thread" data-open-thread="{{ $broadcastFrom ?? $message['ts'] }}" data-open-thread-channel="{{ $message['channel'] }}">
-                {{ $broadcastFrom ? 'View thread' : $replies->count().' '.Str::plural('reply', $replies->count()) }}
+                {{ $broadcastFrom || $replyCount === 0 ? 'View thread' : $replyCount.' '.Str::plural('reply', $replyCount) }}
             </button>
         @endif
     </div>

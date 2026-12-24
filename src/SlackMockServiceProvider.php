@@ -34,7 +34,8 @@ class SlackMockServiceProvider extends ServiceProvider
             ? new SlackWebhookChannel($app->make(SlackMock::class)->webhooks())
             : $app->build(SlackWebhookChannel::class));
 
-        // An app answers a click by calling Slack itself, so its own HTTP client must not reach Slack either.
+        // An app also calls Slack itself, such as to answer a click or an event. Global middleware is
+        // outermost, so the mock answers before the app's Http::fake() stubs and the recorder.
         $this->callAfterResolving(Factory::class, fn (Factory $http): Factory => $http->globalMiddleware(
             fn (Closure $next): Closure => fn (RequestInterface $request, array $options): PromiseInterface => SlackServer::handles($request->getUri()) && $this->usesHtmlDriver()
                 ? $this->app->make(SlackMock::class)->respond($request)
