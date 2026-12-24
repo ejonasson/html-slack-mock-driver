@@ -81,6 +81,7 @@ Some apps call Slack with Laravel's `Http` client instead of sending a notificat
 | `chat.update`, `chat.delete` | Changes a message the app posted. |
 | `reactions.add`, `reactions.remove` | Adds or removes the app's reaction. They fail with `message_not_found`, `already_reacted` or `no_reaction`, as in Slack. |
 | `views.open`, `views.push`, `views.update` | Shows or changes a [modal](#open-modals). |
+| `files.info` | Describes a file someone uploaded in a modal. |
 | Any other `chat.*`, `files.*`, `reactions.*` or `views.*` method | Fails with `unknown_method`, so it cannot reach a real channel. |
 
 The mock answers before any `Http::fake()` stub, so these calls render even when a test fakes `slack.com/api/*`. Other methods, such as `oauth.v2.access`, go on to your fakes, **or to Slack when nothing fakes them**. Errors come back as HTTP 200 with `ok: false`, as in Slack.
@@ -98,7 +99,7 @@ SLACK_INTERACTIVITY_PATH=/slack/interactions
 SLACK_SIGNING_SECRET=any-value-your-app-also-reads
 ```
 
-If you published the config before this feature, add `interactivity_path` and `signing_secret` to its `html` section.
+If you published the config before this feature, add `interactivity_path`, `options_path`, `commands_path` and `signing_secret` to its `html` section, as in the [package's config](config/slack-notifications.php).
 
 Then click in the browser at `/slack-mock`, or from the command line:
 
@@ -109,6 +110,8 @@ php artisan slack-mock:click assign_team --value=support
 
 The first argument is a control's `action_id` or the text on it. The newest message with a match is used unless you pass `--message=<ts>`; add `--block=<block_id>` when several controls in it match.
 
+For a menu with external options, the value is a search. Your app gets the `block_suggestion` request Slack would send, at `SLACK_OPTIONS_PATH` or at the interactivity path when that is not set. The mock picks the result whose text or value matches, or the only result. `min_query_length` applies, and is 3 by default as in Slack.
+
 Your route receives the signed `block_actions` request Slack would send. As with real Slack, it must be exempt from CSRF protection. A response other than 2xx is reported as an error.
 
 Your app can answer with [Web API calls](#call-the-web-api-yourself), or by posting to the click's `response_url` with the `Http` client. That replaces or deletes the message, or adds one. New messages are visible only to the person who clicked unless `response_type` is `in_channel`.
@@ -116,6 +119,28 @@ Your app can answer with [Web API calls](#call-the-web-api-yourself), or by post
 `/slack-mock` exists only when the app environment is `local` or `testing`, because anyone who opens it can click as anyone. `index.html` is a copy to share: it shows the result of clicks, but its own buttons do nothing.
 
 The mock uses names where Slack uses IDs. A channel's ID is its name, and a person's ID is made from their name, so `<@id>` shows the name. To click as a specific Slack user, pass their ID to `--as`. The mock does not enforce Slack's 3-second limit on answering a click or its limit of 5 uses per `response_url`.
+
+## Run slash commands
+
+Tell the mock which route receives your commands. They are signed with the same secret:
+
+```dotenv
+SLACK_COMMANDS_PATH=/slack/commands
+```
+
+If each command has its own route, publish the config and set `commands_path` to an array, such as `['/deploy' => '/slack/deploy']`.
+
+Then type the command in the message box at `/slack-mock`, or run:
+
+```bash
+php artisan slack-mock:command "/assign 1042" --as="Dana Reyes" --channel=orders
+```
+
+![A modal opened by a slash command, with a search in a menu the app fills](docs/command.png)
+
+The answer does what it does in Slack: plain text or JSON is visible only to the person who typed the command, `"response_type": "in_channel"` shows it and the command to everyone, and an empty body shows nothing. The `trigger_id` opens a modal, and `replace_original` on the `response_url` replaces the last answer.
+
+Text is sent as typed, as when "Escape channels, users, and links" is off in Slack. Commands cannot be used in threads, as in Slack.
 
 ## Open modals
 
@@ -131,6 +156,8 @@ php artisan slack-mock:submit --field=reason=fraud --field=refund_on=2026-12-28
 ```
 
 Name a field by its `action_id`, `block_id` or label, and repeat `--field` for a control that takes several values. `slack-mock:close` closes the top view, and `--all` closes the whole modal.
+
+For a file field, the value is a path: `--field=receipt=/tmp/receipt.pdf`. Your app can download the file from its `url_private` with the `Http` client. The mock answers 401 when the request has no token, because Slack then sends a sign-in page that is easy to store by mistake.
 
 Your route receives `view_submission`, and `view_closed` if the view sets `notify_on_close`. Its answer to a submission does what it does in Slack: an empty body closes the view, and a `response_action` of `errors`, `update`, `push` or `clear` does what it says. Any other body is reported as an error.
 
@@ -167,6 +194,11 @@ $slack->click('approve', as: 'Dana Reyes');
 $slack->click('assign_team', value: 'support');
 ```
 
+```php
+$slack->command('/assign 1042', as: 'Dana Reyes', channel: 'orders');
+$slack->options('account', 'oak');  // What your app offers for this search
+```
+
 For a modal, `submit()` fills in and submits it, `fill()` only fills it in, and `close()` closes it. `modal()` returns the open view with its `state` and `errors`, or null:
 
 ```php
@@ -191,7 +223,7 @@ Give each test its own temporary directory, because parallel tests would share t
 
 ## What the page shows
 
-It draws every block and element the Slack channel package can build, legacy attachments, Slack markup, mentions, dates, and emoji. The page opens on the newest message's channel and thread; add `#<ts>` or `#<channel>` to the URL to open another.
+It draws every block and element in Slack's Block Kit reference, legacy attachments, Slack markup, mentions, dates, and emoji. The page opens on the newest message's channel and thread; add `#<ts>` or `#<channel>` to the URL to open another.
 
 Buttons with a confirmation open their dialog:
 
@@ -201,9 +233,21 @@ Messages sent to a webhook, including legacy attachments, appear in their own ch
 
 ![A webhook alert with a colored bar, fields and a footer](docs/webhook.png)
 
-It also draws the inputs modals use: text, email, URL and number fields, date and time pickers, checkboxes, radio buttons, and single and multiple menus. It does not draw file uploads, rich text inputs, overflow menus or menus with external options.
+Cards, carousels, containers, layouts, tables, charts, plans and task cards are drawn too, and the controls inside them work:
 
-It does not draw link previews, custom workspace emoji, metadata, or `link_names`. Open a message's Payload to read those. Other block types show a red "cannot draw" box.
+![Cards, a carousel and a container with buttons](docs/components.png)
+
+A block with a missing field, or in a place Slack does not take it, such as an `alert` in a message, fails with `invalid_blocks` or `invalid_arguments`. Slack has more rules than the mock checks.
+
+Some blocks are simpler than in Slack:
+
+- Charts, icons and colors are close to Slack's, not identical. A data table sorts and pages, but does not filter.
+- A rich text input takes plain text.
+- A video shows its thumbnail, and a remote file shows its `external_id`.
+- An image with a `slack_file` shows only if the file was uploaded in the mock.
+- A workflow button sends the app a click, but runs no workflow.
+
+The mock does not draw Home tabs, link previews, custom workspace emoji, metadata, or `link_names`. Open a message's Payload to read those. A block type the mock does not know shows a red "cannot draw" box.
 
 ## Develop
 

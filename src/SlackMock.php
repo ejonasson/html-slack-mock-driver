@@ -21,7 +21,7 @@ use Psr\Http\Message\RequestInterface;
  * Stands in for Slack's servers. The package's own channels still build and send every
  * payload; only their HTTP transport is replaced, so what renders is what Slack would get.
  *
- * @phpstan-type RecordedMessage array{ts: string, channel: string, user: string|null, payload: array<string, mixed>, visible_to?: string, state?: array<string, array<string, array<string, mixed>>>, reactions?: list<string>, deleted?: bool}
+ * @phpstan-type RecordedMessage array{ts: string, channel: string, user: string|null, payload: array<string, mixed>, visible_to?: string, command?: string, state?: array<string, array<string, array<string, mixed>>>, reactions?: list<string>, deleted?: bool}
  *
  * @phpstan-import-type ModalData from Modals
  */
@@ -77,7 +77,7 @@ class SlackMock
         }
 
         return $this->record(array_filter([
-            'channel' => $channel ?? config('services.slack.notifications.channel') ?? 'general',
+            'channel' => $this->channel($channel),
             'text' => $text,
             'blocks' => $blocks,
             'thread_ts' => $thread,
@@ -97,6 +97,27 @@ class SlackMock
     public function click(string $action, ?string $as = null, ?string $message = null, string|array|null $value = null, ?string $block = null): void
     {
         (new Interaction($this))->click($action, $as, $message, $value, $block);
+    }
+
+    /**
+     * Runs a slash command, and shows what the app answers. Throws when the app does not answer with a 2xx status.
+     *
+     * @param  string  $command  The command and the text after it, such as "/deploy api"
+     * @param  string|null  $as  Who types it
+     */
+    public function command(string $command, ?string $as = null, ?string $channel = null): void
+    {
+        (new Interaction($this))->command($command, $as, $channel);
+    }
+
+    /**
+     * What the app offers when someone types into an external menu. click() and submit() search on their own.
+     *
+     * @return array<string, array<int, array<string, mixed>>> The app's options or option_groups
+     */
+    public function options(string $action, string $search = '', ?string $as = null, ?string $message = null, ?string $block = null): array
+    {
+        return (new Interaction($this))->options($action, $search, $as, $message, $block);
     }
 
     /**
@@ -121,7 +142,7 @@ class SlackMock
     /**
      * Types or chooses values in the open modal without submitting it.
      *
-     * @param  array<string, mixed>  $fields  Values by action_id, block_id or label. A list for a control that takes several.
+     * @param  array<string, mixed>  $fields  Values by action_id, block_id or label. A list for a control that takes several, and a path for a file.
      */
     public function fill(array $fields, ?string $as = null): void
     {
@@ -166,11 +187,24 @@ class SlackMock
     public function reset(): void
     {
         File::delete([$this->logPath(), $this->modalPath(), $this->htmlPath()]);
+        File::deleteDirectory($this->directory.'/files');
     }
 
     public function htmlPath(): string
     {
         return $this->directory.'/index.html';
+    }
+
+    /** @internal */
+    public function files(): SlackFiles
+    {
+        return new SlackFiles($this->directory.'/files');
+    }
+
+    /** @internal */
+    public function channel(?string $name = null): string
+    {
+        return Str::ltrim($name ?? config('services.slack.notifications.channel') ?? 'general', '#');
     }
 
     private function logPath(): string
@@ -216,13 +250,14 @@ class SlackMock
      *
      * @param  array<string, mixed>  $payload
      * @param  string|null  $visibleTo  The only person who sees the message, when it is ephemeral
+     * @param  string|null  $command  The use of a slash command that the message answers
      * @return RecordedMessage
      */
-    public function record(array $payload, ?string $user = null, ?string $visibleTo = null): array
+    public function record(array $payload, ?string $user = null, ?string $visibleTo = null, ?string $command = null): array
     {
         $payload = $this->validated($payload);
 
-        return $this->write(function (Collection $messages) use ($payload, $user, $visibleTo): array {
+        return $this->write(function (Collection $messages) use ($payload, $user, $visibleTo, $command): array {
             $channel = Str::ltrim((string) $payload['channel'], '#');
             $thread = $payload['thread_ts'] ?? null;
 
@@ -242,6 +277,7 @@ class SlackMock
                 'user' => $user,
                 'payload' => $payload,
                 ...$visibleTo === null ? [] : ['visible_to' => $visibleTo],
+                ...$command === null ? [] : ['command' => $command],
             ];
 
             return [$messages->push($message), $message];
@@ -356,6 +392,12 @@ class SlackMock
             throw new InvalidArgumentException('no_text');
         }
 
+        $problems = BlockRules::problems(array_merge($payload['blocks'] ?? [], ...array_column($payload['attachments'] ?? [], 'blocks')), inModal: false);
+
+        if ($problems !== []) {
+            throw new InvalidContent($problems, 'invalid_blocks');
+        }
+
         if (isset($payload['blocks'])) {
             $payload['blocks'] = array_map(Control::named(...), $payload['blocks']);
         }
@@ -374,7 +416,7 @@ class SlackMock
      */
     private function render(Collection $messages, bool $live = false): string
     {
-        return view('slack-mock::conversation', ['messages' => $messages, 'live' => $live, 'modal' => (new Modals($this))->current()])->render();
+        return view('slack-mock::conversation', ['messages' => $messages, 'live' => $live, 'modal' => (new Modals($this))->current(), 'files' => $this->files(), 'home' => $this->channel()])->render();
     }
 
     /**

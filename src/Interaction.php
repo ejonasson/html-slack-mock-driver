@@ -3,20 +3,17 @@
 namespace Ejonasson\SlackMock;
 
 use Closure;
-use Illuminate\Bus\Dispatcher;
-use Illuminate\Contracts\Http\Kernel;
-use Illuminate\Foundation\Http\Middleware\InvokeDeferredCallbacks;
-use Illuminate\Http\Request;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Collection;
-use Illuminate\Support\Facades\Request as RequestFacade;
+use Illuminate\Support\Str;
 use InvalidArgumentException;
 use LogicException;
 use RuntimeException;
+use Symfony\Component\HttpFoundation\Response;
 
 /**
- * Uses a control in a message or modal, or submits or closes a modal, and sends the app the
- * signed request Slack would.
+ * Uses a control in a message or modal, submits or closes a modal, or runs a slash command, and
+ * sends the app the signed request Slack would.
  *
  * @internal
  *
@@ -45,39 +42,92 @@ class Interaction
      */
     public function click(string $action, ?string $as, ?string $message, string|array|null $value, ?string $block): void
     {
-        $this->path();
+        AppRequest::interactivityPath();
 
-        $modal = $as === null && $message !== null ? null : $this->modals->current($as);
+        [$control, $user, $source, $modal] = $this->locate($action, $as, $message, $block);
+
+        if ($modal !== null && ! $control->dispatches()) {
+            throw new InvalidArgumentException("\"{$action}\" is a field, which tells the app nothing until the modal is submitted. Submit the modal with its value instead.");
+        }
+
+        if (! $control->takesValue() && $value !== null) {
+            throw new InvalidArgumentException('Only a menu takes a value.');
+        }
+
+        if ($control->takesValue() && blank($value) && ! $control->isText() && ! $control->isMultiple()) {
+            throw new InvalidArgumentException("Choose a value for the menu \"{$control->actionId}\".");
+        }
+
+        $chosen = $control->takesValue() ? $this->choice($control, $value, $user, $source, $modal) : [];
+
+        if ($control->hasState()) {
+            [$source, $modal] = $this->remember($control, $chosen, $source, $modal);
+        }
+
+        $this->deliver([
+            ...$this->context('block_actions', $user, $source, $modal),
+            'trigger_id' => $this->modals->issueTrigger($user, ($modal ?? $source)['channel'] ?? null, $modal['id'] ?? null),
+            ...$source === null ? [] : [
+                'state' => ['values' => (object) $this->messageState($source)],
+                'response_url' => SlackServer::responseUrl('actions', $source['channel'], $source['ts'], SlackUser::id($user)),
+            ],
+            'actions' => [$this->action($control, $chosen)],
+        ]);
+    }
+
+    /**
+     * Asks the app what an external menu offers for the typed text.
+     *
+     * @return array<string, array<int, array<string, mixed>>> The app's options or option_groups
+     */
+    public function options(string $action, string $search, ?string $as, ?string $message, ?string $block): array
+    {
+        [$control, $user, $source, $modal] = $this->locate($action, $as, $message, $block);
+
+        if (! $control->isExternal()) {
+            throw new InvalidArgumentException("The app does not supply the options of \"{$control->actionId}\".");
+        }
+
+        $answer = $this->search($control, $search, $user, $source, $modal);
+        $this->remember($control, ['offered' => $this->offered($answer)], $source, $modal);
+
+        return $answer;
+    }
+
+    public function command(string $input, ?string $as, ?string $channel): void
+    {
+        [$command, $text] = [...explode(' ', trim($input), 2), ''];
+
+        if (preg_match('~^/[^\s/]+$~', $command) !== 1) {
+            throw new InvalidArgumentException("Start a command with a slash, such as /help, not \"{$command}\".");
+        }
+
+        $path = AppRequest::commandPath($command);
+        $user = $as ?? self::DEFAULT_USER;
+        $channel = $this->slack->channel($channel);
+        $modal = $this->modals->current($user);
 
         if ($modal !== null) {
-            if ($message !== null) {
-                throw new InvalidArgumentException("{$modal['user']} has the modal \"{$modal['view']['title']['text']}\" open. Submit or close it first.");
-            }
-
-            $this->clickInModal($modal, $action, $value, $block);
-
-            return;
+            throw new InvalidArgumentException("{$user} has the modal \"{$modal['view']['title']['text']}\" open. Submit or close it first.");
         }
 
-        [$source, $control] = $this->findInMessages($action, $message, $block);
-        $visibleTo = $source['visible_to'] ?? null;
-        $user = $as ?? $visibleTo ?? self::DEFAULT_USER;
+        $responseUrl = SlackServer::responseUrl('commands', $channel, SlackServer::COMMAND.Str::random(12), SlackUser::id($user));
 
-        if ($visibleTo !== null && $visibleTo !== $user) {
-            throw new InvalidArgumentException("Only {$visibleTo} can see that message, so {$user} cannot use it.");
-        }
-
-        $chosen = $this->choice($control, $value);
-
-        if ($chosen !== []) {
-            $source = $this->slack->change($source['ts'], function (array $message) use ($control, $chosen): array {
-                $message['state'][$control->blockId][$control->actionId] = $chosen;
-
-                return $message;
-            });
-        }
-
-        $this->deliver($this->messagePayload($source, $user, $this->action($control, $chosen)));
+        AppRequest::send($path, [
+            'token' => 'mock-token',
+            'team_id' => self::TEAM,
+            'team_domain' => 'mock',
+            'channel_id' => $channel,
+            'channel_name' => $channel,
+            'user_id' => SlackUser::id($user),
+            'user_name' => $user,
+            'command' => $command,
+            'text' => trim($text),
+            'api_app_id' => self::APP,
+            'is_enterprise_install' => 'false',
+            'response_url' => $responseUrl,
+            'trigger_id' => $this->modals->issueTrigger($user, $channel),
+        ], "command {$command}", fn (Response $response) => $this->applyCommandAnswer($response, trim($input), $user, $channel, $responseUrl));
     }
 
     /**
@@ -93,7 +143,7 @@ class Interaction
      */
     public function submit(array $fields, ?string $as): void
     {
-        $this->path();
+        AppRequest::interactivityPath();
 
         $modal = $this->openModal($as);
         $title = $modal['view']['title']['text'];
@@ -123,7 +173,7 @@ class Interaction
                 'block_id' => $control->blockId,
                 'action_id' => $control->actionId,
                 'channel_id' => $control->value($modal['state']),
-                'response_url' => SlackServer::responseUrl($control->value($modal['state']), '0', SlackUser::id($modal['user'])),
+                'response_url' => SlackServer::responseUrl('actions', $control->value($modal['state']), '0', SlackUser::id($modal['user'])),
             ])
             ->values()
             ->all();
@@ -133,7 +183,7 @@ class Interaction
             'trigger_id' => $this->modals->issueTrigger($modal['user'], $modal['channel'], $modal['id']),
             'view' => $this->modals->describe($modal),
             'response_urls' => $responseUrls,
-        ], fn (string $body) => $this->applySubmission($modal, $body));
+        ], fn (Response $response) => $this->applySubmission($modal, (string) $response->getContent()));
     }
 
     /**
@@ -166,33 +216,101 @@ class Interaction
     }
 
     /**
-     * @param  OpenView  $modal
-     * @param  string|array<int, string>|null  $value
+     * Shows what the app answers a command with: plain text, or a message as JSON.
      */
-    private function clickInModal(array $modal, string $action, string|array|null $value, ?string $block): void
+    private function applyCommandAnswer(Response $response, string $input, string $user, string $channel, string $responseUrl): void
     {
-        $controls = Control::all($modal['view']['blocks']);
-        $title = $modal['view']['title']['text'];
-        $control = $this->match($controls, $action, $block)
-            ?? throw new InvalidArgumentException("No button or menu matches \"{$action}\" in the open modal \"{$title}\". ".$this->available($controls->filter->dispatches()));
+        $body = trim((string) $response->getContent());
+        $isJson = str_contains((string) $response->headers->get('Content-Type'), 'json');
+        $answer = $isJson ? json_decode($body, true) : array_filter(['text' => $body]);
 
-        if (! $control->dispatches()) {
-            throw new InvalidArgumentException("\"{$action}\" is a field, which tells the app nothing until the modal is submitted. Submit the modal with its value instead.");
+        if ($body === '' || $answer === []) {
+            return;
         }
 
-        $chosen = $this->choice($control, $value);
+        $isPublic = is_array($answer) && ($answer['response_type'] ?? null) === 'in_channel';
+        $hasContent = is_array($answer) && Arr::hasAny($answer, SlackServer::CONTENT);
 
-        if ($chosen !== []) {
-            $modal = $this->modals->fill($modal['id'], [$control->blockId => [$control->actionId => $chosen]]);
+        if (! $isPublic && ! $hasContent) {
+            throw new RuntimeException('Slack would show nothing for the answer to the command. Return an empty body, plain text, or JSON with text or blocks.');
         }
 
-        $this->deliver([
-            ...$this->envelope('block_actions', $modal['user']),
-            'trigger_id' => $this->modals->issueTrigger($modal['user'], $modal['channel'], $modal['id']),
-            'container' => ['type' => 'view', 'view_id' => $modal['id']],
-            'view' => $this->modals->describe($modal),
-            'actions' => [$this->action($control, $chosen)],
-        ]);
+        // Others see what was typed only when the answer is public.
+        if ($isPublic) {
+            $this->slack->post($input, as: $user, channel: $channel);
+        }
+
+        if ($hasContent) {
+            (new SlackServer($this->slack))->respondTo($responseUrl, $answer);
+        }
+    }
+
+    /**
+     * The control a person means: one in their open modal, or in the newest message with a match.
+     *
+     * @return array{Control, string, RecordedMessage|null, OpenView|null} With the person, and the message or modal that holds the control
+     */
+    private function locate(string $action, ?string $as, ?string $message, ?string $block): array
+    {
+        $modal = $as === null && $message !== null ? null : $this->modals->current($as);
+        $source = null;
+
+        if ($modal !== null) {
+            $title = $modal['view']['title']['text'];
+
+            if ($message !== null) {
+                throw new InvalidArgumentException("{$modal['user']} has the modal \"{$title}\" open. Submit or close it first.");
+            }
+
+            $controls = Control::all($modal['view']['blocks']);
+            $control = $this->match($controls, $action, $block)
+                ?? throw new InvalidArgumentException("No button or menu matches \"{$action}\" in the open modal \"{$title}\". ".$this->available($controls->filter->dispatches()));
+            $user = $modal['user'];
+        } else {
+            [$source, $control] = $this->findInMessages($action, $message, $block);
+            $visibleTo = $source['visible_to'] ?? null;
+            $user = $as ?? $visibleTo ?? self::DEFAULT_USER;
+
+            if ($visibleTo !== null && $visibleTo !== $user) {
+                throw new InvalidArgumentException("Only {$visibleTo} can see that message, so {$user} cannot use it.");
+            }
+
+            $people = $control->element['visible_to_user_ids'] ?? null;
+
+            if ($people !== null && ! in_array(SlackUser::id($user), $people, true)) {
+                throw new InvalidArgumentException("{$user} cannot see \"{$control->actionId}\". It is visible to ".implode(', ', array_map(SlackUser::name(...), $people)).'.');
+            }
+        }
+
+        $this->ensureEnabled($control);
+
+        return [$control, $user, $source, $modal];
+    }
+
+    private function ensureEnabled(Control $control): void
+    {
+        if ($control->isDisabled()) {
+            throw new InvalidArgumentException(trim("\"{$control->actionId}\" is disabled. ".($control->element['disabled_reason']['text'] ?? '')));
+        }
+    }
+
+    /**
+     * @param  array<string, mixed>  $chosen
+     * @param  RecordedMessage|null  $source
+     * @param  OpenView|null  $modal
+     * @return array{RecordedMessage|null, OpenView|null}
+     */
+    private function remember(Control $control, array $chosen, ?array $source, ?array $modal): array
+    {
+        if ($modal !== null) {
+            return [null, $this->modals->fill($modal['id'], [$control->blockId => [$control->actionId => $chosen]])];
+        }
+
+        return [$source === null ? null : $this->slack->change($source['ts'], function (array $message) use ($control, $chosen): array {
+            $message['state'][$control->blockId][$control->actionId] = [...$message['state'][$control->blockId][$control->actionId] ?? [], ...$chosen];
+
+            return $message;
+        }), null];
     }
 
     /**
@@ -262,7 +380,8 @@ class Interaction
                 $control = $this->match($controls, (string) $action, $isBlock ? (string) $name : null)
                     ?? throw new InvalidArgumentException("The modal \"{$modal['view']['title']['text']}\" has no field \"{$action}\". ".$this->available($controls));
 
-                $state[$control->blockId][$control->actionId] = $control->choose(is_array($input) || $input === null ? $input : (string) $input);
+                $this->ensureEnabled($control);
+                $state[$control->blockId][$control->actionId] = $this->choice($control, is_array($input) || $input === null ? $input : (string) $input, $modal['user'], null, $modal);
             }
         }
 
@@ -327,22 +446,87 @@ class Interaction
     }
 
     /**
-     * What a menu or field reports as chosen. Empty for a button.
+     * What a menu or field reports as chosen.
      *
      * @param  string|array<int, string>|null  $value
+     * @param  RecordedMessage|null  $source
+     * @param  OpenView|null  $modal
      * @return array<string, mixed>
      */
-    private function choice(Control $control, string|array|null $value): array
+    private function choice(Control $control, string|array|null $value, string $user, ?array $source, ?array $modal): array
     {
-        if (! $control->hasState()) {
-            return $value === null ? [] : throw new InvalidArgumentException('Only a menu takes a value.');
+        $saved = ($modal ?? $source)['state'] ?? [];
+        $values = array_filter(Arr::wrap($value), filled(...));
+
+        if ($control->type === 'file_input') {
+            $files = $this->slack->files();
+
+            return ['files' => array_values(array_map(fn (string $file): array => $files->find($file) ?? $files->add($file, $user), $values))];
         }
 
-        if (blank($value) && ! $control->isText() && ! $control->isMultiple()) {
-            throw new InvalidArgumentException("Choose a value for the menu \"{$control->actionId}\".");
+        if (! $control->isExternal()) {
+            return $control->choose($value, $saved);
         }
 
-        return $control->choose($value);
+        // A person types into the menu and picks a result, so a value the menu has not offered is a search.
+        foreach ($values as $index => $one) {
+            if ($control->option($one, $saved) !== null) {
+                continue;
+            }
+
+            $options = $this->offered($this->search($control, $one, $user, $source, $modal));
+            $offered = &$saved[$control->blockId][$control->actionId]['offered'];
+            $offered = [...$options, ...$offered ?? []];
+            unset($offered);
+
+            if (count($options) === 1) {
+                $values[$index] = $options[0]['value'];
+            }
+        }
+
+        return $control->choose(array_values($values), $saved);
+    }
+
+    /**
+     * @param  RecordedMessage|null  $source
+     * @param  OpenView|null  $modal
+     * @return array<string, array<int, array<string, mixed>>>
+     */
+    private function search(Control $control, string $text, string $user, ?array $source, ?array $modal): array
+    {
+        $least = $control->element['min_query_length'] ?? 3;
+
+        if (Str::length($text) < $least) {
+            throw new InvalidArgumentException("Slack asks the app for the options of \"{$control->actionId}\" after {$least} characters, not for \"{$text}\".");
+        }
+
+        $answer = null;
+        $payload = [...$this->context('block_suggestion', $user, $source, $modal), 'action_id' => $control->actionId, 'block_id' => $control->blockId, 'value' => $text];
+
+        AppRequest::send(AppRequest::optionsPath(), ['payload' => json_encode($payload, JSON_THROW_ON_ERROR)], 'menu search', function (Response $response) use (&$answer): void {
+            $answer = json_decode((string) $response->getContent(), true);
+        });
+
+        $found = is_array($answer) ? array_filter(Arr::only($answer, ['options', 'option_groups']), is_array(...)) : [];
+
+        if (count($found) !== 1) {
+            throw new RuntimeException('Slack would show no options. Answer a block_suggestion with a JSON object that holds either options or option_groups.');
+        }
+
+        if (count(Arr::first($found)) > 100) {
+            throw new RuntimeException('Slack takes at most 100 options or option_groups in an answer to a block_suggestion.');
+        }
+
+        return $found;
+    }
+
+    /**
+     * @param  array<string, array<int, array<string, mixed>>>  $answer
+     * @return array<int, array<string, mixed>>
+     */
+    private function offered(array $answer): array
+    {
+        return $answer['options'] ?? array_merge(...array_column($answer['option_groups'] ?? [], 'options'));
     }
 
     /**
@@ -375,22 +559,28 @@ class Interaction
     }
 
     /**
-     * @param  RecordedMessage  $message
-     * @param  array<string, mixed>  $action
+     * Who used a control, and where.
+     *
+     * @param  RecordedMessage|null  $source
+     * @param  OpenView|null  $modal
      * @return array<string, mixed>
      */
-    private function messagePayload(array $message, string $user, array $action): array
+    private function context(string $type, string $user, ?array $source, ?array $modal): array
     {
-        $isEphemeral = isset($message['visible_to']);
-        $thread = Arr::only($message['payload'], ['thread_ts']);
-        $state = [];
-
-        foreach ($this->controls($message)->filter->hasState() as $control) {
-            $state[$control->blockId][$control->actionId] = $control->state($message['state'] ?? []);
+        if ($modal !== null) {
+            return [
+                ...$this->envelope($type, $user),
+                'container' => ['type' => 'view', 'view_id' => $modal['id']],
+                'view' => $this->modals->describe($modal),
+            ];
         }
 
+        $message = $source ?? throw new LogicException('A control is in a message or a modal.');
+        $isEphemeral = isset($message['visible_to']);
+        $thread = Arr::only($message['payload'], ['thread_ts']);
+
         return [
-            ...$this->envelope('block_actions', $user),
+            ...$this->envelope($type, $user),
             'container' => [
                 'type' => 'message',
                 'message_ts' => $message['ts'],
@@ -398,7 +588,6 @@ class Interaction
                 'is_ephemeral' => $isEphemeral,
                 ...$thread,
             ],
-            'trigger_id' => $this->modals->issueTrigger($user, $message['channel']),
             'channel' => ['id' => $message['channel'], 'name' => $message['channel']],
             // Slack does not send the contents of an ephemeral message back.
             ...$isEphemeral ? [] : ['message' => [
@@ -408,65 +597,32 @@ class Interaction
                 ...Arr::only($message['payload'], ['text', 'blocks', 'attachments', 'metadata']),
                 ...$thread,
             ]],
-            'state' => ['values' => (object) $state],
-            'response_url' => SlackServer::responseUrl($message['channel'], $message['ts'], SlackUser::id($user)),
-            'actions' => [$action],
         ];
     }
 
-    private function path(): string
+    /**
+     * @param  RecordedMessage  $message
+     * @return array<string, array<string, array<string, mixed>>>
+     */
+    private function messageState(array $message): array
     {
-        $path = config('slack-notifications.html.interactivity_path');
+        $state = [];
 
-        return filled($path) ? $path : throw new LogicException('Set SLACK_INTERACTIVITY_PATH to the route that receives Slack interactions.');
+        foreach ($this->controls($message)->filter->hasState() as $control) {
+            $state[$control->blockId][$control->actionId] = $control->state($message['state'] ?? []);
+        }
+
+        return $state;
     }
 
     /**
-     * Runs the app's route in this process. A single-worker dev server could not answer a
-     * second HTTP request while it is still handling the click.
-     *
      * @param  array<string, mixed>  $payload
-     * @param  (Closure(string): void)|null  $answered  Receives the body of a successful answer
+     * @param  (Closure(Response): void)|null  $answered
      */
     private function deliver(array $payload, ?Closure $answered = null): void
     {
-        $path = $this->path();
-        $json = json_encode($payload, JSON_THROW_ON_ERROR);
-        $body = http_build_query(['payload' => $json]);
-        $timestamp = (string) now()->getTimestamp();
+        $what = ['view_submission' => 'submission', 'view_closed' => 'closed modal'][$payload['type']] ?? 'click';
 
-        $request = Request::create(url($path), 'POST', ['payload' => $json], server: [
-            'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
-            'HTTP_X_SLACK_REQUEST_TIMESTAMP' => $timestamp,
-            'HTTP_X_SLACK_SIGNATURE' => 'v0='.hash_hmac('sha256', "v0:{$timestamp}:{$body}", (string) config('slack-notifications.html.signing_secret')),
-        ], content: $body);
-
-        $outerRequest = app('request');
-        $bus = app(Dispatcher::class);
-
-        // Laravel never clears after-response callbacks, so leaving them registered would
-        // run the app's reply again when the surrounding command or request ends.
-        $bus->withoutDispatchingAfterResponses();
-
-        try {
-            $response = app(Kernel::class)->handle($request);
-
-            if ($answered !== null && $response->isSuccessful()) {
-                $answered((string) $response->getContent());
-            }
-
-            app(InvokeDeferredCallbacks::class)->terminate($request, $response);
-        } finally {
-            $bus->withDispatchingAfterResponses();
-            app()->instance('request', $outerRequest);
-            RequestFacade::clearResolvedInstance('request');
-        }
-
-        if (! $response->isSuccessful()) {
-            $what = ['view_submission' => 'submission', 'view_closed' => 'closed modal'][$payload['type']] ?? 'click';
-            $hint = $response->getStatusCode() === 419 ? ' Exempt the route from CSRF protection, as real Slack needs too.' : '';
-
-            throw new RuntimeException("The app answered {$response->getStatusCode()} to the {$what} at {$path}.{$hint}", previous: $response->exception ?? null);
-        }
+        AppRequest::send(AppRequest::interactivityPath(), ['payload' => json_encode($payload, JSON_THROW_ON_ERROR)], $what, $answered);
     }
 }

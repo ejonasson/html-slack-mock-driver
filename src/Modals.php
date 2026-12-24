@@ -140,7 +140,9 @@ class Modals
     {
         return $this->change($viewId, function (array $open) use ($state): array {
             foreach ($state as $block => $actions) {
-                $open['state'][$block] = [...$open['state'][$block] ?? [], ...$actions];
+                foreach ($actions as $action => $chosen) {
+                    $open['state'][$block][$action] = [...$open['state'][$block][$action] ?? [], ...$chosen];
+                }
             }
 
             return $open;
@@ -319,7 +321,7 @@ class Modals
         }
 
         if (! is_array($view)) {
-            throw new InvalidView(['`view` is missing or is not JSON']);
+            throw new InvalidContent(['`view` is missing or is not JSON']);
         }
 
         $blocks = $view['blocks'] ?? null;
@@ -352,23 +354,26 @@ class Modals
         }
 
         if (! is_array($blocks) || ! array_is_list($blocks)) {
-            throw new InvalidView([...$problems, '`blocks` must be a list']);
+            throw new InvalidContent([...$problems, '`blocks` must be a list']);
         }
 
         if (count($blocks) > 100) {
             $problems[] = '`blocks` must hold 100 blocks or fewer';
         }
 
-        if (! isset($view['submit']) && collect($blocks)->contains('type', 'input')) {
+        $allBlocks = Control::blocks($blocks);
+        $problems = [...$problems, ...BlockRules::problems($blocks, inModal: true)];
+
+        if (! isset($view['submit']) && collect($allBlocks)->contains('type', 'input')) {
             $problems[] = '`submit` is required when there is an input block';
         }
 
-        foreach (collect($blocks)->pluck('block_id')->filter()->duplicates() as $duplicate) {
+        foreach (collect($allBlocks)->pluck('block_id')->filter()->duplicates() as $duplicate) {
             $problems[] = "`block_id` \"{$duplicate}\" is used twice";
         }
 
         if ($problems !== []) {
-            throw new InvalidView($problems);
+            throw new InvalidContent($problems);
         }
 
         return [...$view, 'blocks' => array_map(Control::named(...), $blocks)];
@@ -392,13 +397,17 @@ class Modals
      */
     private function withCurrentConversation(array $view, ?string $channel): array
     {
-        foreach ($view['blocks'] as $index => $block) {
-            if ($channel !== null && ($block['element']['type'] ?? null) === 'conversations_select' && ($block['element']['default_to_current_conversation'] ?? false)) {
-                $view['blocks'][$index]['element']['initial_conversation'] ??= $channel;
-            }
+        if ($channel === null) {
+            return $view;
         }
 
-        return $view;
+        $fill = function (array $block) use (&$fill, $channel): array {
+            return Control::changeElements(Control::changeChildren($block, $fill), fn (array $element): array => ($element['type'] ?? null) === 'conversations_select' && ($element['default_to_current_conversation'] ?? false)
+                ? $element + ['initial_conversation' => $channel]
+                : $element);
+        };
+
+        return [...$view, 'blocks' => array_map($fill, $view['blocks'])];
     }
 
     private function hash(): string

@@ -16,6 +16,19 @@ class SlackMarkup
         .'|(?<url>https?://(?:(?!&quot;|&\#039;|&lt;|&gt;)[^\s\x02\x03])+)'
         .'|(?<![\w@.-])(?<domain>(?:[a-z0-9-]+\.)+(?:com|org|net|io|co|gov|edu|app|dev|ai|us|ca)\b(?:/(?:(?!&quot;|&\#039;|&lt;|&gt;)[^\s\x02\x03])*)?)~i';
 
+    /** The nearest character to each of Slack's own icons. */
+    private const array ICONS = [
+        'archive' => '🗄️', 'book' => '📖', 'bookmark' => '🔖', 'bot' => '🤖', 'bug' => '🐛', 'calendar' => '📅',
+        'call' => '📞', 'caret-left' => '‹', 'caret-right' => '›', 'check' => '✓', 'clipboard' => '📋', 'code' => '⌨️',
+        'comment' => '💬', 'compass' => '🧭', 'copy' => '⧉', 'cube' => '🧊', 'download' => '⤓', 'edit' => '✏️',
+        'email' => '✉️', 'eye-closed' => '🙈', 'eye-open' => '👁️', 'file' => '📄', 'flag' => '🚩', 'folder' => '📁',
+        'gear' => '⚙️', 'globe' => '🌐', 'heart' => '♥', 'help' => '❔', 'image' => '🖼️', 'info' => 'ℹ️',
+        'key' => '🔑', 'lightbulb' => '💡', 'link' => '🔗', 'map' => '🗺️', 'mobile' => '📱', 'new-window' => '↗',
+        'pin' => '📌', 'plus' => '＋', 'refine' => '🎚️', 'refresh' => '↻', 'rocket' => '🚀', 'save' => '💾',
+        'screen' => '🖥️', 'share' => '➦', 'sparkle' => '✨', 'star' => '☆', 'star-filled' => '★', 'tag' => '🏷️',
+        'thumbs-down' => '👎', 'thumbs-up' => '👍', 'trash' => '🗑️', 'upload' => '⤒', 'user' => '👤', 'warning' => '⚠️',
+    ];
+
     /** @var array<string, string>|null */
     private static ?array $emoji = null;
 
@@ -48,6 +61,21 @@ class SlackMarkup
         self::$emoji ??= json_decode((string) file_get_contents(__DIR__.'/../resources/data/emoji.json'), true, flags: JSON_THROW_ON_ERROR);
 
         return self::$emoji[trim($shortcode, ':')] ?? null;
+    }
+
+    public static function icon(string $name): ?string
+    {
+        return self::ICONS[$name] ?? null;
+    }
+
+    /**
+     * The text of a markdown block, which is standard Markdown. Slack shows an image there as a link.
+     */
+    public static function markdown(string $text): HtmlString
+    {
+        $html = Str::markdown($text, ['html_input' => 'escape', 'allow_unsafe_links' => false]);
+
+        return new HtmlString((string) preg_replace('~<img src="([^"]*)" alt="([^"]*)"[^>]*>~', '<a href="$1">$2</a>', $html));
     }
 
     public static function safeUrl(?string $url): ?string

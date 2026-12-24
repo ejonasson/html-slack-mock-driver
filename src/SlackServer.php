@@ -12,8 +12,8 @@ use Psr\Http\Message\ResponseInterface;
 use Psr\Http\Message\UriInterface;
 
 /**
- * Answers the requests an app makes to Slack: Web API methods, incoming webhooks, and the
- * response_url of a click.
+ * Answers the requests an app makes to Slack: Web API methods, incoming webhooks, uploaded
+ * files, and the response_url of a click or command.
  *
  * @internal
  *
@@ -21,7 +21,10 @@ use Psr\Http\Message\UriInterface;
  */
 class SlackServer
 {
-    private const array CONTENT = ['text', 'blocks', 'attachments'];
+    public const array CONTENT = ['text', 'blocks', 'attachments'];
+
+    /** Starts the ID that stands in for a ts in the response_url of a slash command. */
+    public const string COMMAND = 'command-';
 
     /** Methods that change a conversation. The mock refuses the ones it cannot perform, so they never reach a real channel. */
     private const array CONVERSATION_METHODS = ['chat.', 'files.', 'reactions.', 'views.'];
@@ -37,25 +40,33 @@ class SlackServer
      */
     public static function handles(UriInterface $uri): bool
     {
-        return $uri->getHost() === 'hooks.slack.com'
+        return in_array($uri->getHost(), ['hooks.slack.com', 'files.slack.com'], true)
             || ($uri->getHost() === 'slack.com' && Str::startsWith(Str::after($uri->getPath(), '/api/'), self::CONVERSATION_METHODS));
     }
 
-    public static function responseUrl(string $channel, string $ts, string $userId): string
+    /**
+     * @param  string  $kind  "actions" or "commands"
+     */
+    public static function responseUrl(string $kind, string $channel, string $ts, string $userId): string
     {
-        return 'https://hooks.slack.com/actions/mock/'.implode('/', [now()->getTimestamp(), rawurlencode($channel), $ts, $userId]);
+        return "https://hooks.slack.com/{$kind}/mock/".implode('/', [now()->getTimestamp(), rawurlencode($channel), $ts, $userId]);
     }
 
     public function respond(RequestInterface $request): ResponseInterface
     {
         $uri = $request->getUri();
+
+        if ($uri->getHost() === 'files.slack.com') {
+            return $this->download($request);
+        }
+
         $body = $this->parse($request);
 
         if ($uri->getHost() === 'slack.com') {
             try {
                 $result = ['ok' => true, ...$this->call(Str::after($uri->getPath(), '/api/'), $body)];
-            } catch (InvalidView $exception) {
-                $result = ['ok' => false, 'error' => 'invalid_arguments', 'response_metadata' => ['messages' => $exception->problems]];
+            } catch (InvalidContent $exception) {
+                $result = ['ok' => false, 'error' => $exception->error, 'response_metadata' => ['messages' => $exception->problems]];
             } catch (InvalidArgumentException $exception) {
                 $result = ['ok' => false, 'error' => $exception->getMessage()];
             }
@@ -64,8 +75,8 @@ class SlackServer
         }
 
         try {
-            if (str_starts_with($uri->getPath(), '/actions/mock/')) {
-                $this->respondToClick(explode('/', Str::after($uri->getPath(), '/actions/mock/')), $body);
+            if (preg_match('~^/(?:actions|commands)/mock/~', $uri->getPath()) === 1) {
+                $this->respondTo((string) $uri, $body);
             } else {
                 $body['channel'] ??= collect(Config::array('services.slack', []))->firstWhere('url', (string) $uri)['channel'] ?? 'incoming-webhook';
                 $this->slack->record($body);
@@ -124,6 +135,9 @@ class SlackServer
 
                 return [];
 
+            case 'files.info':
+                return ['file' => $this->slack->files()->find((string) ($body['file'] ?? '')) ?? throw new InvalidArgumentException('file_not_found')];
+
             case 'views.open':
             case 'views.push':
             case 'views.update':
@@ -141,25 +155,32 @@ class SlackServer
     }
 
     /**
-     * @param  array<int, string>  $target
+     * Applies what an app sends to the response_url of a click or command.
+     *
      * @param  array<string, mixed>  $body
      */
-    private function respondToClick(array $target, array $body): void
+    public function respondTo(string $responseUrl, array $body): void
     {
-        [$issuedAt, $channel, $ts, $userId] = [...$target, '', '', '', ''];
+        [$issuedAt, $channel, $ts, $userId] = [...explode('/', Str::after($responseUrl, '/mock/')), '', '', '', ''];
+        $command = str_starts_with($ts, self::COMMAND) ? $ts : null;
+
+        // What a command can replace is the last answer to it, if there is one yet.
+        if ($command !== null) {
+            $ts = $this->slack->messages()->last(fn (array $message): bool => ($message['command'] ?? null) === $command)['ts'] ?? null;
+        }
 
         if (now()->getTimestamp() - (int) $issuedAt > self::RESPONSE_URL_LIFETIME) {
             throw new InvalidArgumentException('expired_url');
         }
 
-        if ($this->isTrue($body['replace_original'] ?? false)) {
+        if ($ts !== null && $this->isTrue($body['replace_original'] ?? false)) {
             $this->replaceContent($ts, $body, self::CONTENT);
 
             return;
         }
 
         if ($this->isTrue($body['delete_original'] ?? false)) {
-            $this->delete($ts);
+            $this->delete((string) $ts);
 
             if (Arr::only($body, self::CONTENT) === []) {
                 return;
@@ -169,7 +190,22 @@ class SlackServer
         $this->slack->record(
             ['channel' => rawurldecode($channel), ...Arr::only($body, [...self::CONTENT, 'thread_ts'])],
             visibleTo: ($body['response_type'] ?? null) === 'in_channel' ? null : SlackUser::name($userId),
+            command: $command,
         );
+    }
+
+    /**
+     * A file a person uploaded. Slack sends a sign-in page instead when the token is missing, which is easy to store by mistake.
+     */
+    private function download(RequestInterface $request): ResponseInterface
+    {
+        $file = $this->slack->files()->find($request->getUri()->getPath());
+
+        return match (true) {
+            $file === null => new Response(404, [], 'file_not_found'),
+            ! $request->hasHeader('Authorization') => new Response(401, [], 'Send the bot token to download a file from Slack.'),
+            default => new Response(200, ['Content-Type' => $file['mimetype']], $this->slack->files()->contents($file['id'])),
+        };
     }
 
     /**
@@ -240,7 +276,9 @@ class SlackServer
     {
         $content = (string) $request->getBody();
 
-        if (! str_contains($request->getHeaderLine('Content-Type'), 'form-urlencoded')) {
+        if ($request->getMethod() === 'GET') {
+            $content = $request->getUri()->getQuery();
+        } elseif (! str_contains($request->getHeaderLine('Content-Type'), 'form-urlencoded')) {
             return $content === '' ? [] : json_decode($content, true, flags: JSON_THROW_ON_ERROR);
         }
 

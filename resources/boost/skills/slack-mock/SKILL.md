@@ -35,6 +35,19 @@ php artisan slack-mock:click assign_team --value=support
 - Requests from a Slack SDK or raw Guzzle are not caught and can reach Slack. Check how the app calls Slack before clicking.
 - A person can click at `/slack-mock` in the running app, in the `local` and `testing` environments only.
 
+- For a menu with external options, `--value` is a search. The app gets `block_suggestion` at `SLACK_OPTIONS_PATH`, or at the interactivity path. In a test, `$slack->options('account', 'oak')` returns what the app offers.
+
+## Run a slash command
+
+Set `SLACK_COMMANDS_PATH` to the route that receives commands, or `commands_path` in the config to an array of command => route.
+
+```bash
+php artisan slack-mock:command "/assign 1042" --as="Dana Reyes" --channel=orders
+```
+
+- In a test: `$slack->command('/assign 1042', as: 'Dana Reyes')`. On the page, type it in the message box.
+- The answer is visible only to that person unless its JSON has `response_type: in_channel`. A `trigger_id` opens a modal.
+
 ## Use a modal
 
 A click whose handler calls `views.open` opens a modal for that person. `slack-mock:click` then prints the modal's title and fields.
@@ -44,7 +57,7 @@ php artisan slack-mock:submit --field=reason=fraud --field="message=On its way"
 php artisan slack-mock:close
 ```
 
-- `--field` takes an `action_id`, `block_id` or label. Repeat it for several fields, or for several values of one field.
+- `--field` takes an `action_id`, `block_id` or label. Repeat it for several fields, or for several values of one field. A file field takes a path.
 - The command fails, and prints why, when a required field is empty or the app returns `response_action: errors`. The modal stays open.
 - A `trigger_id` works once, within 3 seconds.
 - `index.html` shows the modal only while it is open. Copy or capture it before submitting.
@@ -68,4 +81,4 @@ To answer a person's message, post it first with `$slack->post($text, as: 'Dana 
 
 The page opens on the newest message's channel and thread. Add `#<ts>` or `#<channel>` to the URL to open another. Capture it with `agent-browser open file://…/index.html` and `screenshot --full`, or publish the file as a page.
 
-The page does not draw link previews (`unfurl_*`), custom workspace emoji, metadata, or `link_names`; read those under Payload. Blocks the mock does not know show a red "cannot draw" box. Buttons in the saved file do nothing; click first, then share it.
+The page does not draw link previews (`unfurl_*`), custom workspace emoji, metadata, or `link_names`; read those under Payload. It draws every Block Kit block. A block with a missing field, or in a place Slack does not take it, fails with `invalid_blocks`. Buttons in the saved file do nothing; click first, then share it.

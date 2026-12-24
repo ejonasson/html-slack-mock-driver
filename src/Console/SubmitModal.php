@@ -11,7 +11,7 @@ use RuntimeException;
 class SubmitModal extends Command
 {
     protected $signature = 'slack-mock:submit
-        {--field=* : A field and its value, such as reason="Wrong address"; repeat it for more fields or choices}
+        {--field=* : A field and its value, such as reason="Wrong address", or a path for a file; repeat it for more fields or choices}
         {--as= : Whose modal to submit (defaults to the newest one)}';
 
     protected $description = 'Fill in and submit the open modal in the mock Slack conversation';

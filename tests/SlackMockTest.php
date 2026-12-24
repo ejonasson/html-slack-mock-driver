@@ -120,7 +120,7 @@ it('renders every block and element the package can build', function () {
             $block->staticSelect('')->placeholder('Assign')->addOption('Low', 'low')->addOption('High', 'high')->initialOption('high');
             $block->usersSelect('')->placeholder('Pick someone')->initialUser('U123');
         })
-        ->usingBlockKitTemplate('{"blocks":[{"type":"section","text":{"type":"plain_text","text":"From a template"}},{"type":"video"}]}'));
+        ->usingBlockKitTemplate('{"blocks":[{"type":"section","text":{"type":"plain_text","text":"From a template"}},{"type":"hologram"}]}'));
 
     $texts = fn (string $selector): array => slackTexts($this->slack, ".channel .message {$selector}");
     $attributes = fn (string $selector, string $attribute): array => array_map(
@@ -149,7 +149,7 @@ it('renders every block and element the package can build', function () {
         ->and($texts('dialog .button'))->toBe(['No', 'Delete it'])
         ->and($texts('select option'))->toBe(['Assign', 'Low', 'High', 'Pick someone', '@U123'])
         ->and($texts('select option[selected]'))->toBe(['High', '@U123'])
-        ->and($texts('.unsupported')[0])->toContain('video');
+        ->and($texts('.unsupported')[0])->toContain('hologram');
 });
 
 it('renders a webhook notification with a legacy attachment', function () {
