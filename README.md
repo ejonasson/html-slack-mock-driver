@@ -70,6 +70,43 @@ Event::listen(function (NotificationSent $event) {
 
 A `ts` that does not start a thread in that channel fails with `thread_not_found`. Slack is more lenient; the mock is strict so a feature that stores the wrong `ts` fails early. Webhooks return no `ts`, as in Slack.
 
+## Click buttons and menus
+
+Tell the mock which route in your app receives Slack's interactions, and the secret that route checks:
+
+```dotenv
+SLACK_INTERACTIVITY_PATH=/slack/interactions
+SLACK_SIGNING_SECRET=any-value-your-app-also-reads
+```
+
+If you published the config before this feature, add `interactivity_path` and `signing_secret` to its `html` section.
+
+Then click in the browser at `/slack-mock`, or from the command line:
+
+```bash
+php artisan slack-mock:click Approve --as="Dana Reyes"
+php artisan slack-mock:click assign_team --value=support
+```
+
+The first argument is a control's `action_id` or the text on it. The newest message with a match is used unless you pass `--message=<ts>`; add `--block=<block_id>` when several controls in it match.
+
+Your route receives the signed `block_actions` request Slack would send. As with real Slack, it must be exempt from CSRF protection. A response other than 2xx is reported as an error.
+
+While the driver is `html`, calls your app makes to Slack with Laravel's `Http` client change the mock conversation instead:
+
+| Call | Effect |
+| --- | --- |
+| The click's `response_url` | Replaces or deletes the message, or adds one. New messages are visible only to the person who clicked unless `response_type` is `in_channel`. |
+| `chat.postMessage`, `chat.postEphemeral` | Adds a message. |
+| `chat.update`, `chat.delete` | Changes a message the app posted. |
+| Any other Web API method | Fails with `unknown_method`. |
+
+**Requests made with a Slack SDK or with Guzzle directly are not caught and can reach Slack.** Modals are not supported.
+
+`/slack-mock` exists only when the app environment is `local` or `testing`, because anyone who opens it can click as anyone. `index.html` is a copy to share: it shows the result of clicks, but its own buttons do nothing.
+
+The mock uses names where Slack uses IDs. A channel's ID is its name, and a person's ID is made from their name, so `<@id>` shows the name. To click as a specific Slack user, pass their ID to `--as`. The mock does not enforce Slack's 3-second limit on answering a click or its limit of 5 uses per `response_url`.
+
 ## Test
 
 `SlackMock::enable()` switches to the `html` driver for the current test:
@@ -85,11 +122,18 @@ $slack->post('Yes, go ahead', as: 'Dana Reyes', thread: $slack->latestThread());
 expect($slack->messages()->last()['payload']['text'])->toBe('Yes, go ahead');
 ```
 
+`click()` runs your route, including work it defers until after the response, and throws if the route fails:
+
+```php
+$slack->click('approve', as: 'Dana Reyes');
+$slack->click('assign_team', value: 'support');
+```
+
 Give each test its own temporary directory, because parallel tests would share the default one. `Notification::fake()` stops notifications before they reach the mock, so do not combine them.
 
 ## What the page shows
 
-It draws every block and element the Slack channel package can build, legacy attachments, Slack markup, mentions, dates, and emoji. It opens on the newest message's channel and thread; add `#<ts>` or `#<channel>` to the URL to open another.
+It draws every block and element the Slack channel package can build, legacy attachments, Slack markup, mentions, dates, and emoji. The page opens on the newest message's channel and thread; add `#<ts>` or `#<channel>` to the URL to open another.
 
 Buttons with a confirmation open their dialog:
 
@@ -99,7 +143,7 @@ Messages sent to a webhook, including legacy attachments, appear in their own ch
 
 ![A webhook alert with a colored bar, fields and a footer](docs/webhook.png)
 
-It does not draw link previews, custom workspace emoji, metadata, or `link_names`. Open a message's Payload to read those. Block types the channel package cannot build show a red "cannot draw" box. Buttons and menus open but send nothing back to the app.
+It does not draw link previews, custom workspace emoji, metadata, or `link_names`. Open a message's Payload to read those. Block types the channel package cannot build show a red "cannot draw" box.
 
 ## Develop
 

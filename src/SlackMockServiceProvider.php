@@ -2,14 +2,19 @@
 
 namespace Ejonasson\SlackMock;
 
+use Closure;
+use Ejonasson\SlackMock\Console\ClickAction;
 use Ejonasson\SlackMock\Console\PostMessage;
 use Ejonasson\SlackMock\Console\ResetConversation;
+use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Notifications\Channels\SlackWebhookChannel;
 use Illuminate\Notifications\Slack\SlackChannel;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use Override;
+use Psr\Http\Message\RequestInterface;
 
 class SlackMockServiceProvider extends ServiceProvider
 {
@@ -26,6 +31,13 @@ class SlackMockServiceProvider extends ServiceProvider
         $this->app->bind(SlackWebhookChannel::class, fn (Application $app): SlackWebhookChannel => $this->usesHtmlDriver()
             ? new SlackWebhookChannel($app->make(SlackMock::class)->webhooks())
             : $app->build(SlackWebhookChannel::class));
+
+        // An app answers a click by calling Slack itself, so its own HTTP client must not reach Slack either.
+        $this->callAfterResolving(Factory::class, fn (Factory $http): Factory => $http->globalMiddleware(
+            fn (Closure $next): Closure => fn (RequestInterface $request, array $options): PromiseInterface => SlackServer::handles($request->getUri()) && $this->usesHtmlDriver()
+                ? $this->app->make(SlackMock::class)->respond($request)
+                : $next($request, $options),
+        ));
     }
 
     public function boot(): void
@@ -40,12 +52,14 @@ class SlackMockServiceProvider extends ServiceProvider
             return;
         }
 
+        $this->loadRoutesFrom(__DIR__.'/../routes/slack-mock.php');
+
         if (config('slack-notifications.driver') === 'html') {
             SlackMock::enable();
         }
 
         if ($this->app->runningInConsole()) {
-            $this->commands([PostMessage::class, ResetConversation::class]);
+            $this->commands([ClickAction::class, PostMessage::class, ResetConversation::class]);
         }
     }
 

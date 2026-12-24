@@ -1,0 +1,206 @@
+<?php
+
+namespace Ejonasson\SlackMock;
+
+use GuzzleHttp\Psr7\Response;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Config;
+use Illuminate\Support\Str;
+use InvalidArgumentException;
+use Psr\Http\Message\RequestInterface;
+use Psr\Http\Message\ResponseInterface;
+use Psr\Http\Message\UriInterface;
+
+/**
+ * Answers the requests an app makes to Slack: Web API methods, incoming webhooks, and the
+ * response_url of a click.
+ *
+ * @internal
+ *
+ * @phpstan-import-type RecordedMessage from SlackMock
+ */
+class SlackServer
+{
+    private const array CONTENT = ['text', 'blocks', 'attachments'];
+
+    private const int RESPONSE_URL_LIFETIME = 30 * 60;
+
+    public function __construct(private readonly SlackMock $slack)
+    {
+    }
+
+    public static function handles(UriInterface $uri): bool
+    {
+        return $uri->getHost() === 'hooks.slack.com'
+            || ($uri->getHost() === 'slack.com' && str_starts_with($uri->getPath(), '/api/'));
+    }
+
+    public static function responseUrl(string $channel, string $ts, string $userId): string
+    {
+        return 'https://hooks.slack.com/actions/mock/'.implode('/', [now()->getTimestamp(), rawurlencode($channel), $ts, $userId]);
+    }
+
+    public function respond(RequestInterface $request): ResponseInterface
+    {
+        $uri = $request->getUri();
+        $body = $this->parse($request);
+
+        if ($uri->getHost() === 'slack.com') {
+            try {
+                $result = ['ok' => true, ...$this->call(Str::after($uri->getPath(), '/api/'), $body)];
+            } catch (InvalidArgumentException $exception) {
+                $result = ['ok' => false, 'error' => $exception->getMessage()];
+            }
+
+            return new Response(200, ['Content-Type' => 'application/json'], json_encode($result, JSON_THROW_ON_ERROR));
+        }
+
+        try {
+            if (str_starts_with($uri->getPath(), '/actions/mock/')) {
+                $this->respondToClick(explode('/', Str::after($uri->getPath(), '/actions/mock/')), $body);
+            } else {
+                $body['channel'] ??= collect(Config::array('services.slack', []))->firstWhere('url', (string) $uri)['channel'] ?? 'incoming-webhook';
+                $this->slack->record($body);
+            }
+        } catch (InvalidArgumentException $exception) {
+            return new Response(400, [], $exception->getMessage());
+        }
+
+        return new Response(200, [], 'ok');
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     * @return array<string, mixed>
+     */
+    private function call(string $method, array $body): array
+    {
+        if (in_array($method, ['chat.update', 'chat.delete'], true)) {
+            $this->ensureAppPosted($body, $method === 'chat.update' ? 'cant_update_message' : 'cant_delete_message');
+        }
+
+        switch ($method) {
+            case 'chat.postMessage':
+                $message = $this->slack->record($body);
+
+                return ['channel' => $message['channel'], 'ts' => $message['ts'], 'message' => $message['payload']];
+
+            case 'chat.postEphemeral':
+                $message = $this->slack->record($body, visibleTo: SlackUser::name((string) ($body['user'] ?? '')));
+
+                return ['message_ts' => $message['ts']];
+
+            case 'chat.update':
+                // Slack keeps the old blocks only when the update has no text.
+                $message = $this->replaceContent($body['ts'], $body, array_key_exists('text', $body) ? ['text', 'blocks'] : []);
+
+                return [
+                    'channel' => $message['channel'],
+                    'ts' => $message['ts'],
+                    'text' => $message['payload']['text'] ?? '',
+                    'message' => $message['payload'],
+                ];
+
+            case 'chat.delete':
+                $message = $this->delete($body['ts']);
+
+                return ['channel' => $message['channel'], 'ts' => $message['ts']];
+
+            default:
+                throw new InvalidArgumentException('unknown_method');
+        }
+    }
+
+    /**
+     * @param  array<int, string>  $target
+     * @param  array<string, mixed>  $body
+     */
+    private function respondToClick(array $target, array $body): void
+    {
+        [$issuedAt, $channel, $ts, $userId] = [...$target, '', '', '', ''];
+
+        if (now()->getTimestamp() - (int) $issuedAt > self::RESPONSE_URL_LIFETIME) {
+            throw new InvalidArgumentException('expired_url');
+        }
+
+        if ($this->isTrue($body['replace_original'] ?? false)) {
+            $this->replaceContent($ts, $body, self::CONTENT);
+
+            return;
+        }
+
+        if ($this->isTrue($body['delete_original'] ?? false)) {
+            $this->delete($ts);
+
+            if (Arr::only($body, self::CONTENT) === []) {
+                return;
+            }
+        }
+
+        $this->slack->record(
+            ['channel' => rawurldecode($channel), ...Arr::only($body, [...self::CONTENT, 'thread_ts'])],
+            visibleTo: ($body['response_type'] ?? null) === 'in_channel' ? null : SlackUser::name($userId),
+        );
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     * @param  array<int, string>  $dropped  Content the message loses unless the body sets it again
+     * @return RecordedMessage
+     */
+    private function replaceContent(string $ts, array $body, array $dropped): array
+    {
+        return $this->slack->change($ts, fn (array $message): array => [
+            ...$message,
+            'payload' => [...Arr::except($message['payload'], $dropped), ...Arr::only($body, self::CONTENT)],
+        ]);
+    }
+
+    /** @return RecordedMessage */
+    private function delete(string $ts): array
+    {
+        return $this->slack->change($ts, fn (array $message): array => [...$message, 'deleted' => true]);
+    }
+
+    /**
+     * @param  array<string, mixed>  $body
+     */
+    private function ensureAppPosted(array $body, string $error): void
+    {
+        $message = $this->slack->messages()->firstWhere('ts', $body['ts'] ?? null);
+
+        if ($message === null || isset($message['visible_to']) || $message['channel'] !== Str::ltrim((string) ($body['channel'] ?? ''), '#')) {
+            throw new InvalidArgumentException('message_not_found');
+        }
+
+        if ($message['user'] !== null) {
+            throw new InvalidArgumentException($error);
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private function parse(RequestInterface $request): array
+    {
+        $content = (string) $request->getBody();
+
+        if (! str_contains($request->getHeaderLine('Content-Type'), 'form-urlencoded')) {
+            return $content === '' ? [] : json_decode($content, true, flags: JSON_THROW_ON_ERROR);
+        }
+
+        parse_str($content, $body);
+
+        foreach (['blocks', 'attachments'] as $field) {
+            if (is_string($body[$field] ?? null)) {
+                $body[$field] = json_decode($body[$field], true, flags: JSON_THROW_ON_ERROR);
+            }
+        }
+
+        return $body;
+    }
+
+    private function isTrue(mixed $value): bool
+    {
+        // Slack's own examples send these flags as strings.
+        return filter_var($value, FILTER_VALIDATE_BOOL);
+    }
+}

@@ -4,6 +4,7 @@ use Dom\Element;
 use Dom\HTMLDocument;
 use Ejonasson\SlackMock\SlackMarkup;
 use Ejonasson\SlackMock\SlackMock;
+use Illuminate\Http\Request;
 use Illuminate\Notifications\Events\NotificationSent;
 use Illuminate\Notifications\Messages\SlackAttachment;
 use Illuminate\Notifications\Messages\SlackMessage as LegacySlackMessage;
@@ -17,9 +18,12 @@ use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\File;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Facades\Route;
 use Illuminate\Support\Str;
 
 use function Pest\Laravel\artisan;
+use function Pest\Laravel\get;
+use function Pest\Laravel\postJson;
 
 beforeEach(function () {
     config([
@@ -240,4 +244,185 @@ it('refuses to send when the driver name is unknown', function () {
     expect(fn () => sendToSlack((new SlackMessage)->text('Import started')))
         ->toThrow(InvalidArgumentException::class, 'Slack driver [htlm] is not supported');
     Http::assertNothingSent();
+});
+
+/**
+ * An app's Slack route: it checks the signature as Slack documents, then runs $handle with the payload.
+ */
+function receiveClicks(Closure $handle): void
+{
+    config(['slack-notifications.html.interactivity_path' => '/slack/interactions', 'slack-notifications.html.signing_secret' => 'shared-secret']);
+
+    Route::post('/slack/interactions', function (Request $request) use ($handle) {
+        $signature = 'v0='.hash_hmac('sha256', "v0:{$request->header('X-Slack-Request-Timestamp')}:{$request->getContent()}", 'shared-secret');
+        abort_unless(hash_equals($signature, (string) $request->header('X-Slack-Signature')), 401);
+
+        $handle(json_decode($request->input('payload'), true, flags: JSON_THROW_ON_ERROR));
+
+        return response()->noContent(200);
+    });
+}
+
+function sendOrder(): string
+{
+    sendToSlack((new SlackMessage)->text('Order 1042')->headerBlock('Order 1042')->actionsBlock(function (ActionsBlock $block) {
+        $block->id('order');
+        $block->button('Approve')->id('approve')->value('1042');
+        $block->staticSelect('')->id('team')->placeholder('Assign')->addOption('Fraud team', 'fraud')->addOption('Support', 'support');
+        $block->usersSelect('')->id('owner')->placeholder('Owner');
+    }));
+
+    return app(SlackMock::class)->messages()->last()['ts'];
+}
+
+it('sends a signed click and applies the reply the app posts to the response_url', function () {
+    receiveClicks(function (array $payload) use (&$received) {
+        $received = $payload;
+        Http::post($payload['response_url'], ['replace_original' => 'true', 'text' => "Approved by <@{$payload['user']['id']}>"])->throw();
+    });
+    $ts = sendOrder();
+
+    $this->slack->click('Approve', as: 'Dana Reyes');
+
+    expect($received)->toMatchArray(['type' => 'block_actions', 'channel' => ['id' => 'dev-leads', 'name' => 'dev-leads']])
+        ->and($received['container'])->toMatchArray(['message_ts' => $ts, 'channel_id' => 'dev-leads', 'is_ephemeral' => false])
+        ->and($received['message'])->toMatchArray(['ts' => $ts, 'text' => 'Order 1042'])
+        ->and($received['actions'][0])->toMatchArray(['type' => 'button', 'action_id' => 'approve', 'block_id' => 'order', 'value' => '1042'])
+        ->and(slackTexts($this->slack, '.message-main > .text'))->toBe(['Approved by @Dana Reyes'])
+        ->and(slackTexts($this->slack, '.block'))->toBe([]);
+});
+
+it('fails when the app rejects the click', function () {
+    receiveClicks(fn () => null);
+    sendOrder();
+    config(['slack-notifications.html.signing_secret' => 'another-secret']);
+
+    expect(fn () => $this->slack->click('approve'))->toThrow(RuntimeException::class, 'The app answered 401');
+});
+
+it('applies each way an app can answer a click', function (Closure $answer, array $channel, array $thread) {
+    receiveClicks($answer);
+    $ts = sendOrder();
+    $this->slack->post('Looking', as: 'Sam Ortiz', thread: $ts);
+
+    $this->slack->click('approve', as: 'Dana Reyes');
+    // The surrounding command or request ends.
+    app()->terminate();
+
+    $contents = '.message-main > .text, .block-header, .message-main > .muted';
+    expect(slackTexts($this->slack, "[data-channel-pane] :is({$contents})"))->toBe($channel)
+        ->and(slackTexts($this->slack, "[data-thread-pane] :is({$contents})"))->toBe($thread);
+})->with([
+    'update with text drops the blocks' => [
+        fn (array $payload) => Http::asForm()->post('https://slack.com/api/chat.update', ['channel' => 'dev-leads', 'ts' => $payload['message']['ts'], 'text' => 'Done']),
+        ['Done'], ['Done', 'Looking'],
+    ],
+    'update without text keeps the text' => [
+        fn (array $payload) => Http::asForm()->post('https://slack.com/api/chat.update', ['channel' => 'dev-leads', 'ts' => $payload['message']['ts'], 'blocks' => '[]']),
+        ['Order 1042'], ['Order 1042', 'Looking'],
+    ],
+    'delete leaves a placeholder above replies' => [
+        fn (array $payload) => Http::post($payload['response_url'], ['delete_original' => true]),
+        ['This message was deleted.'], ['This message was deleted.', 'Looking'],
+    ],
+    'a new message is ephemeral by default' => [
+        fn (array $payload) => Http::post($payload['response_url'], ['text' => 'Saved']),
+        ['Order 1042', 'Only visible to Dana Reyes', 'Saved'], ['Order 1042', 'Looking'],
+    ],
+    'a new message in the thread' => [
+        fn (array $payload) => Http::post($payload['response_url'], ['text' => 'Saved', 'response_type' => 'in_channel', 'replace_original' => 'false', 'thread_ts' => $payload['message']['ts']]),
+        ['Order 1042'], ['Order 1042', 'Looking', 'Saved'],
+    ],
+    'work after the response runs once' => [
+        function () {
+            dispatch(fn () => Http::post('https://slack.com/api/chat.postMessage', ['channel' => 'dev-leads', 'text' => 'Queued']))->afterResponse();
+            defer(fn () => Http::post('https://slack.com/api/chat.postMessage', ['channel' => 'dev-leads', 'text' => 'Deferred']));
+        },
+        ['Order 1042', 'Queued', 'Deferred'], ['Order 1042', 'Looking'],
+    ],
+]);
+
+it('answers Slack API calls it cannot perform with Slack\'s error', function (string $method, Closure $body, string $error) {
+    $ts = $this->slack->post('Mine', as: 'Dana Reyes', channel: 'dev-leads')['ts'];
+
+    expect(Http::post("https://slack.com/api/{$method}", $body($ts))->json())->toBe(['ok' => false, 'error' => $error])
+        ->and($this->slack->messages())->toHaveCount(1);
+})->with([
+    'a person\'s message' => ['chat.update', fn (string $ts) => ['channel' => 'dev-leads', 'ts' => $ts, 'text' => 'Changed'], 'cant_update_message'],
+    'another channel' => ['chat.delete', fn (string $ts) => ['channel' => 'general', 'ts' => $ts], 'message_not_found'],
+    'unsupported method' => ['views.open', fn () => [], 'unknown_method'],
+]);
+
+it('rejects a response_url after 30 minutes', function () {
+    receiveClicks(function (array $payload) use (&$url) {
+        $url = $payload['response_url'];
+    });
+    sendOrder();
+    $this->slack->click('approve');
+
+    $this->travel(31)->minutes();
+
+    expect(Http::post($url, ['text' => 'Late'])->body())->toBe('expired_url');
+});
+
+it('remembers menu choices and reports them with the next click', function () {
+    receiveClicks(function (array $payload) use (&$received) {
+        $received[] = $payload;
+    });
+    sendOrder();
+
+    $this->slack->click('team', value: 'Support');
+    $this->slack->click('owner', value: 'Dana Reyes');
+    $this->slack->click('approve');
+
+    $owner = $received[1]['actions'][0]['selected_user'];
+    expect($received[0]['actions'][0]['selected_option']['value'])->toBe('support')
+        ->and($received[2]['state']['values']['order']['team']['selected_option']['value'])->toBe('support')
+        ->and($received[2]['state']['values']['order']['owner']['selected_user'])->toBe($owner)
+        ->and(slackTexts($this->slack, 'select option[selected]'))->toBe(['Support', '@Dana Reyes']);
+});
+
+it('refuses a click that nobody could make', function (Closure $click, string $message) {
+    receiveClicks(fn (array $payload) => null);
+    sendOrder();
+    Http::post('https://slack.com/api/chat.postEphemeral', ['channel' => 'dev-leads', 'user' => 'U1', 'blocks' => [['type' => 'actions', 'elements' => [
+        ['type' => 'button', 'action_id' => 'private', 'text' => ['type' => 'plain_text', 'text' => 'Private']],
+    ]]]]);
+
+    expect(fn () => $click($this->slack))->toThrow(InvalidArgumentException::class, $message);
+})->with([
+    'unknown button' => [fn (SlackMock $slack) => $slack->click('reject'), 'Available: private, approve, team, owner.'],
+    'unknown option' => [fn (SlackMock $slack) => $slack->click('team', value: 'sales'), 'Available: fraud, support.'],
+    'someone else\'s message' => [fn (SlackMock $slack) => $slack->click('private', as: 'Dana Reyes'), 'Only U1 can see that message'],
+]);
+
+it('takes clicks from the page it serves', function () {
+    receiveClicks(fn (array $payload) => Http::post($payload['response_url'], ['replace_original' => true, 'text' => "Approved by {$payload['user']['name']}"]));
+    $click = ['action' => 'approve', 'block' => 'order', 'message' => sendOrder(), 'as' => 'Dana Reyes', 'value' => null];
+
+    get('/slack-mock')->assertOk()->assertSee('data-live="connected"', false);
+    postJson('/slack-mock/click', $click)->assertForbidden();
+    postJson('/slack-mock/click', $click, ['X-Slack-Mock' => '1'])->assertNoContent();
+    get('/slack-mock')->assertSee('Approved by Dana Reyes');
+    postJson('/slack-mock/click', $click, ['X-Slack-Mock' => '1'])->assertUnprocessable()->assertJsonPath('message', fn (string $message): bool => str_contains($message, 'No button or menu matches'));
+
+    expect(File::get($this->slack->htmlPath()))->not->toContain('data-live="');
+});
+
+it('serves the page only to a developer using the html driver', function (string $environment, string $driver) {
+    app()->detectEnvironment(fn (): string => $environment);
+    config(['slack-notifications.driver' => $driver]);
+
+    get('/slack-mock')->assertNotFound();
+    postJson('/slack-mock/click', ['action' => 'approve'], ['X-Slack-Mock' => '1'])->assertNotFound();
+})->with([['production', 'html'], ['staging', 'html'], ['local', 'slack']]);
+
+it('clicks from the command line', function () {
+    receiveClicks(fn (array $payload) => Http::post($payload['response_url'], ['text' => $payload['user']['name'], 'response_type' => 'in_channel']));
+    sendOrder();
+
+    artisan('slack-mock:click', ['action' => 'approve', '--as' => 'Dana Reyes'])->assertSuccessful();
+    artisan('slack-mock:click', ['action' => 'reject'])->assertFailed();
+
+    expect($this->slack->messages()->last()['payload']['text'])->toBe('Dana Reyes');
 });

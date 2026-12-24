@@ -1,6 +1,10 @@
 @php
+    use Ejonasson\SlackMock\SlackUser;
+
+    $people = $messages->pluck('user')->filter()->unique()->map(SlackUser::id(...))->values();
+    $replies = $messages->filter(fn (array $message): bool => isset($message['payload']['thread_ts']))->reject(fn (array $message): bool => isset($message['deleted']))->groupBy('payload.thread_ts');
+    $messages = $messages->reject(fn (array $message): bool => isset($message['deleted']) && ! $replies->has($message['ts']));
     $channels = $messages->groupBy('channel');
-    $replies = $messages->filter(fn (array $message): bool => isset($message['payload']['thread_ts']))->groupBy('payload.thread_ts');
     $threads = $messages->filter(fn (array $message): bool => $replies->has($message['ts']));
     $latest = $messages->last();
 @endphp
@@ -79,6 +83,10 @@
         .button.solid { border-color: #007a5a; background: #007a5a; color: #fff; }
         .button.solid.danger { border-color: #e01e5a; background: #e01e5a; color: #fff; }
         .select { max-width: 220px; padding: 4px 8px; border: 1px solid #bbbabb; border-radius: 8px; background: #fff; color: #1d1c1d; font-size: 13px; }
+        [data-busy] { opacity: .5; pointer-events: none; }
+        .act-as { display: block; padding: 12px 8px 0; font-size: 12px; }
+        .act-as input { width: 100%; margin-top: 4px; padding: 4px 8px; border: 1px solid #8d6a8e; border-radius: 6px; background: #350d36; color: #fff; font: inherit; }
+        .notice { position: fixed; bottom: 24px; left: 50%; max-width: min(560px, calc(100vw - 32px)); padding: 10px 16px; border-radius: 8px; background: #b0103f; color: #fff; font-size: 13px; overflow-wrap: anywhere; transform: translateX(-50%); }
         dialog { width: 440px; max-width: calc(100vw - 32px); padding: 24px; border: 0; border-radius: 8px; box-shadow: 0 18px 48px rgb(0 0 0 / 35%); }
         dialog::backdrop { background: rgb(0 0 0 / 50%); }
         dialog h3 { margin-bottom: 12px; font-size: 20px; font-weight: 900; }
@@ -99,13 +107,16 @@
         }
     </style>
 </head>
-<body>
-<div class="workspace" data-channel="{{ $latest['channel'] }}" data-thread="{{ $latest['payload']['thread_ts'] ?? '' }}">
+<body @if ($live) data-live="{{ filled(config('slack-notifications.html.interactivity_path')) ? 'connected' : 'unconnected' }}" @endif>
+<div class="workspace" data-channel="{{ $latest['channel'] ?? '' }}" data-thread="{{ $latest['payload']['thread_ts'] ?? '' }}">
     <nav class="sidebar" aria-label="Channels">
         <h1>Mock Slack</h1>
         @foreach ($channels->keys() as $channel)
             <button type="button" data-open-channel="{{ $channel }}"># {{ $channel }}</button>
         @endforeach
+        @if ($live)
+            <label class="act-as">Click as <input data-act-as value="Slack User" autocomplete="off"></label>
+        @endif
         <p>Nothing here was sent to Slack. Times are {{ config('app.timezone') }}.</p>
     </nav>
 
@@ -148,9 +159,63 @@
         </aside>
     @endforeach
 </div>
+<div class="notice" role="alert" hidden></div>
 <script>
-    const workspace = document.querySelector('.workspace')
+    const live = 'live' in document.body.dataset
+    const connected = document.body.dataset.live === 'connected'
+    const page = location.pathname.replace(/\/$/, '')
+    const notice = document.querySelector('.notice')
+    let rendered = document.querySelector('.workspace').outerHTML
+    let refreshes = 0
+    let current = {}
+
+    const warn = text => {
+        notice.textContent = text
+        notice.hidden = ! text
+    }
+    const showActor = () => {
+        const input = document.querySelector('[data-act-as]')
+        if (input) input.value = localStorage.getItem('slack-mock-act-as') ?? input.value
+    }
+    const refresh = async (force = false) => {
+        const turn = ++refreshes
+        const html = await (await fetch(page)).text()
+        const next = new DOMParser().parseFromString(html, 'text/html').querySelector('.workspace')
+        const busy = document.querySelector('dialog[open], [data-act-as]:focus, select:focus, [data-busy]')
+
+        // A newer refresh has started, or replacing the page would interrupt someone.
+        if (turn !== refreshes || ! next || (! force && (busy || next.outerHTML === rendered))) return
+
+        rendered = next.outerHTML
+        document.querySelector('.workspace').replaceWith(next)
+        showActor()
+
+        const has = (name, value) => [...document.querySelectorAll(`[data-${name}-pane]`)].some(pane => Object.values(pane.dataset).includes(value))
+        if (! current.channel || ! has('channel', current.channel)) return showFromHash()
+        show(current.channel, current.thread && has('thread', current.thread) ? current.thread : null)
+    }
+    const act = async (control, value) => {
+        const { action, block } = control.dataset
+        const message = control.closest('.message').dataset.ts
+        const as = document.querySelector('[data-act-as]').value.trim() || null
+        const shown = control.closest('dialog')?.previousElementSibling ?? control
+
+        warn('')
+        shown.dataset.busy = ''
+        try {
+            const response = await fetch(`${page}/click`, {
+                method: 'POST',
+                headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Slack-Mock': '1' },
+                body: JSON.stringify({ action, block, message, value, as }),
+            })
+            if (! response.ok) warn((await response.json()).message)
+        } catch {
+            warn('The mock did not get an answer. Check the app\'s log.')
+        }
+        await refresh(true)
+    }
     const show = (channel, thread) => {
+        current = { channel, thread }
         document.querySelectorAll('[data-channel-pane]').forEach(pane => pane.hidden = pane.dataset.channelPane !== channel)
         document.querySelectorAll('[data-thread-pane]').forEach(pane => pane.hidden = pane.dataset.threadPane !== thread)
         document.querySelectorAll('[data-open-channel]').forEach(button => button.setAttribute('aria-current', button.dataset.openChannel === channel))
@@ -162,20 +227,35 @@
 
         if (thread) return show(thread.dataset.threadChannel, target)
         if (channel) return show(target, null)
-        show(workspace.dataset.channel, workspace.dataset.thread)
+        const { dataset } = document.querySelector('.workspace')
+        show(dataset.channel, dataset.thread)
     }
 
     document.addEventListener('click', event => {
-        const target = event.target.closest('button')
+        const target = event.target.closest('button, a.button')
         if (! target) return
         if (target.dataset.openChannel) show(target.dataset.openChannel, null)
         if (target.dataset.openThread) show(target.dataset.openThreadChannel, target.dataset.openThread)
-        if ('closeThread' in target.dataset) document.querySelectorAll('[data-thread-pane]').forEach(pane => pane.hidden = true)
+        if ('closeThread' in target.dataset) show(current.channel, null)
         if ('confirm' in target.dataset) target.nextElementSibling.showModal()
         if ('dismiss' in target.dataset) target.closest('dialog').close()
+        // A link button opens its link even when the app takes no clicks.
+        if (live && target.dataset.action && (connected || target.matches('button'))) act(target)
+    })
+    document.addEventListener('change', event => {
+        if (live && event.target.matches('select[data-action]') && event.target.value) act(event.target, event.target.value)
     })
     addEventListener('hashchange', showFromHash)
     showFromHash()
+
+    if (live) {
+        showActor()
+        document.addEventListener('input', event => {
+            if (event.target.matches('[data-act-as]')) localStorage.setItem('slack-mock-act-as', event.target.value)
+        })
+        // Replies from queued jobs and commands arrive on their own.
+        setInterval(() => refresh().catch(() => {}), 2000)
+    }
 </script>
 </body>
 </html>

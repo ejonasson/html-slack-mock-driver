@@ -38,7 +38,9 @@
 
     @case('actions')
         <div class="block block-actions">
-            @each('slack-mock::element', $block['elements'], 'element')
+            @foreach ($block['elements'] as $element)
+                @include('slack-mock::element')
+            @endforeach
         </div>
         @break
 

@@ -106,7 +106,7 @@ class SlackMarkup
         [$target, $label] = [...explode('|', $token, 2), null];
 
         if (preg_match('/^(?:@[UW]|#C)[A-Z0-9]+$/', $target) === 1) {
-            return $this->mention($target[0].ltrim($label ?? substr($target, 1), '@#'));
+            return $this->mention($target[0].ltrim($label ?? SlackUser::name(substr($target, 1)), '@#'));
         }
 
         if (in_array($target, ['!here', '!channel', '!everyone'], true)) {

@@ -41,7 +41,9 @@
             <div class="text">{{ $markup($attachment['text'] ?? $attachment['fallback'] ?? '', 'text') }}</div>
         @endif
 
-        @each('slack-mock::block', $attachment['blocks'] ?? [], 'block')
+        @foreach ($attachment['blocks'] ?? [] as $block)
+            @include('slack-mock::block')
+        @endforeach
 
         @if (filled($attachment['fields'] ?? null))
             <div class="fields">

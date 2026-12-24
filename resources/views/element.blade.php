@@ -1,8 +1,12 @@
 @php
     use Ejonasson\SlackMock\SlackMarkup;
+    use Ejonasson\SlackMock\SlackUser;
 
     $url = SlackMarkup::safeUrl($element['url'] ?? null);
     $confirm = $element['confirm'] ?? null;
+    $blockId = $block['block_id'] ?? '';
+    $actionId = $element['action_id'] ?? null;
+    $selected = $actionId === null ? null : $message['state'][$blockId][$actionId] ?? null;
 @endphp
 @switch($element['type'] ?? null)
     @case('mrkdwn')
@@ -16,9 +20,9 @@
 
     @case('button')
         @if ($url && ! $confirm)
-            <a class="button {{ $element['style'] ?? '' }}" href="{{ $url }}" target="_blank" rel="noopener noreferrer" @isset($element['accessibility_label']) aria-label="{{ $element['accessibility_label'] }}" @endisset>{{ SlackMarkup::object($element['text']) }}</a>
+            <a class="button {{ $element['style'] ?? '' }}" href="{{ $url }}" target="_blank" rel="noopener noreferrer" @if ($actionId) data-action="{{ $actionId }}" data-block="{{ $blockId }}" @endif @isset($element['accessibility_label']) aria-label="{{ $element['accessibility_label'] }}" @endisset>{{ SlackMarkup::object($element['text']) }}</a>
         @else
-            <button type="button" class="button {{ $element['style'] ?? '' }}" @if ($confirm) data-confirm @endif @isset($element['accessibility_label']) aria-label="{{ $element['accessibility_label'] }}" @endisset>{{ SlackMarkup::object($element['text']) }}</button>
+            <button type="button" class="button {{ $element['style'] ?? '' }}" @if ($confirm) data-confirm @elseif ($actionId) data-action="{{ $actionId }}" data-block="{{ $blockId }}" @endif @isset($element['accessibility_label']) aria-label="{{ $element['accessibility_label'] }}" @endisset>{{ SlackMarkup::object($element['text']) }}</button>
         @endif
         @if ($confirm)
             <dialog>
@@ -27,9 +31,9 @@
                 <footer>
                     <button type="button" class="button" data-dismiss>{{ SlackMarkup::object($confirm['deny']) }}</button>
                     @if ($url)
-                        <a class="button solid {{ $confirm['style'] ?? '' }}" href="{{ $url }}" target="_blank" rel="noopener noreferrer">{{ SlackMarkup::object($confirm['confirm']) }}</a>
+                        <a class="button solid {{ $confirm['style'] ?? '' }}" href="{{ $url }}" target="_blank" rel="noopener noreferrer" data-dismiss @if ($actionId) data-action="{{ $actionId }}" data-block="{{ $blockId }}" @endif>{{ SlackMarkup::object($confirm['confirm']) }}</a>
                     @else
-                        <button type="button" class="button solid {{ $confirm['style'] ?? '' }}" data-dismiss>{{ SlackMarkup::object($confirm['confirm']) }}</button>
+                        <button type="button" class="button solid {{ $confirm['style'] ?? '' }}" data-dismiss @if ($actionId) data-action="{{ $actionId }}" data-block="{{ $blockId }}" @endif>{{ SlackMarkup::object($confirm['confirm']) }}</button>
                     @endif
                 </footer>
             </dialog>
@@ -37,20 +41,21 @@
         @break
 
     @case('static_select')
-        <select class="select" aria-label="{{ $element['placeholder']['text'] ?? 'Select an item' }}" @if ($element['focus_on_load'] ?? false) autofocus @endif>
+        <select class="select" @if ($actionId) data-action="{{ $actionId }}" data-block="{{ $blockId }}" @endif aria-label="{{ $element['placeholder']['text'] ?? 'Select an item' }}" @if ($element['focus_on_load'] ?? false) autofocus @endif>
             <option value="">{{ SlackMarkup::object($element['placeholder'] ?? ['type' => 'plain_text', 'text' => 'Select an item']) }}</option>
             @foreach ($element['options'] ?? [] as $option)
-                <option value="{{ $option['value'] }}" @selected(($element['initial_option']['value'] ?? null) === $option['value'])>{{ SlackMarkup::object($option['text']) }}</option>
+                <option value="{{ $option['value'] }}" @selected(($selected['selected_option']['value'] ?? $element['initial_option']['value'] ?? null) === $option['value'])>{{ SlackMarkup::object($option['text']) }}</option>
             @endforeach
         </select>
         @break
 
     @case('users_select')
-        <select class="select" aria-label="{{ $element['placeholder']['text'] ?? 'Select a user' }}" @if ($element['focus_on_load'] ?? false) autofocus @endif>
+        <select class="select" @if ($actionId) data-action="{{ $actionId }}" data-block="{{ $blockId }}" @endif aria-label="{{ $element['placeholder']['text'] ?? 'Select a user' }}" @if ($element['focus_on_load'] ?? false) autofocus @endif>
             <option value="">{{ SlackMarkup::object($element['placeholder'] ?? ['type' => 'plain_text', 'text' => 'Select a user']) }}</option>
-            @isset($element['initial_user'])
-                <option value="{{ $element['initial_user'] }}" selected>{{ '@'.$element['initial_user'] }}</option>
-            @endisset
+            @php($selectedUser = $selected['selected_user'] ?? $element['initial_user'] ?? null)
+            @foreach ($people->concat([$selectedUser])->filter()->unique() as $person)
+                <option value="{{ $person }}" @selected($person === $selectedUser)>{{ '@'.SlackUser::name($person) }}</option>
+            @endforeach
         </select>
         @break
 

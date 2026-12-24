@@ -1,7 +1,8 @@
 @php
     use Ejonasson\SlackMock\SlackMarkup;
 
-    $payload = $message['payload'];
+    // Slack keeps a deleted message only as a placeholder above its replies.
+    $payload = isset($message['deleted']) ? ['text' => '_This message was deleted._'] : $message['payload'];
     $isApp = $message['user'] === null;
     $name = $message['user'] ?? $payload['username'] ?? config('app.name');
     $sentAt = \Illuminate\Support\Carbon::createFromTimestamp((int) $message['ts'], config('app.timezone'));
@@ -30,6 +31,10 @@
             </details>
         </header>
 
+        @isset($message['visible_to'])
+            <div class="muted">Only visible to {{ $message['visible_to'] }}</div>
+        @endisset
+
         @if ($broadcastFrom)
             <div class="muted">replied to a thread</div>
         @endif
@@ -39,7 +44,9 @@
             <div class="text">{{ SlackMarkup::render($payload['text'], markdown: $payload['mrkdwn'] ?? true, autoLink: $autoLink) }}</div>
         @endif
 
-        @each('slack-mock::block', $blocks, 'block')
+        @foreach ($blocks as $block)
+            @include('slack-mock::block')
+        @endforeach
 
         @foreach ($payload['attachments'] ?? [] as $attachment)
             @include('slack-mock::attachment')
