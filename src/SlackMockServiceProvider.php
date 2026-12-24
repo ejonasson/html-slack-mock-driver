@@ -4,8 +4,10 @@ namespace Ejonasson\SlackMock;
 
 use Closure;
 use Ejonasson\SlackMock\Console\ClickAction;
+use Ejonasson\SlackMock\Console\CloseModal;
 use Ejonasson\SlackMock\Console\PostMessage;
 use Ejonasson\SlackMock\Console\ResetConversation;
+use Ejonasson\SlackMock\Console\SubmitModal;
 use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Http\Client\Factory;
@@ -59,7 +61,7 @@ class SlackMockServiceProvider extends ServiceProvider
         }
 
         if ($this->app->runningInConsole()) {
-            $this->commands([ClickAction::class, PostMessage::class, ResetConversation::class]);
+            $this->commands([ClickAction::class, CloseModal::class, PostMessage::class, ResetConversation::class, SubmitModal::class]);
         }
     }
 

@@ -44,6 +44,19 @@
         </div>
         @break
 
+    @case('input')
+        <div class="block block-input" role="group" aria-label="{{ $block['label']['text'] }}">
+            <div class="label">{{ SlackMarkup::object($block['label']) }}@if ($block['optional'] ?? false) <span class="muted">(optional)</span>@endif</div>
+            @include('slack-mock::element', ['element' => $block['element']])
+            @isset($errors[$block['block_id'] ?? ''])
+                <div class="field-error" role="alert">{{ $errors[$block['block_id']] }}</div>
+            @endisset
+            @isset($block['hint'])
+                <div class="muted">{{ SlackMarkup::object($block['hint']) }}</div>
+            @endisset
+        </div>
+        @break
+
     @case('image')
         <div class="block block-image">
             @isset($block['title'])

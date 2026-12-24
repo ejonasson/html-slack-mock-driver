@@ -99,13 +99,42 @@ While the driver is `html`, calls your app makes to Slack with Laravel's `Http` 
 | The click's `response_url` | Replaces or deletes the message, or adds one. New messages are visible only to the person who clicked unless `response_type` is `in_channel`. |
 | `chat.postMessage`, `chat.postEphemeral` | Adds a message. |
 | `chat.update`, `chat.delete` | Changes a message the app posted. |
+| `views.open`, `views.push`, `views.update` | Shows or changes a modal. |
 | Any other Web API method | Fails with `unknown_method`. |
 
-**Requests made with a Slack SDK or with Guzzle directly are not caught and can reach Slack.** Modals are not supported.
+**Requests made with a Slack SDK or with Guzzle directly are not caught and can reach Slack.**
 
 `/slack-mock` exists only when the app environment is `local` or `testing`, because anyone who opens it can click as anyone. `index.html` is a copy to share: it shows the result of clicks, but its own buttons do nothing.
 
 The mock uses names where Slack uses IDs. A channel's ID is its name, and a person's ID is made from their name, so `<@id>` shows the name. To click as a specific Slack user, pass their ID to `--as`. The mock does not enforce Slack's 3-second limit on answering a click or its limit of 5 uses per `response_url`.
+
+## Open modals
+
+When your route answers a click with `views.open`, the modal opens for the person who clicked:
+
+![A modal for cancelling an order, with an error from the app below the refund date](docs/modal.png)
+
+Fill it in and submit it at `/slack-mock`, or from the command line:
+
+```bash
+php artisan slack-mock:click "Cancel order" --as="Dana Reyes"
+php artisan slack-mock:submit --field=reason=fraud --field=refund_on=2026-12-28
+```
+
+Name a field by its `action_id`, `block_id` or label, and repeat `--field` for a control that takes several values. `slack-mock:close` closes the top view, and `--all` closes the whole modal.
+
+Your route receives `view_submission`, and `view_closed` if the view sets `notify_on_close`. Its answer to a submission does what it does in Slack: an empty body closes the view, and a `response_action` of `errors`, `update`, `push` or `clear` does what it says. Any other body is reported as an error.
+
+The mock is strict where Slack is:
+
+- A `trigger_id` works once, within 3 seconds. Opening a modal from a slow queued job fails here too.
+- A modal holds up to three views.
+- Required fields, lengths, number ranges, email addresses and URLs are checked before your app is told.
+- While a person has a modal open, they cannot use buttons in messages.
+
+If a person already has a modal open, `views.open` replaces it. Unlike with Slack, jobs sent with `dispatch()->afterResponse()` run before the answer to a submission is applied, so they cannot update a view that answer adds; `defer()` runs after it.
+
+The modal is part of `index.html` while it is open, so copy the page before submitting to share that step.
 
 ## Test
 
@@ -129,6 +158,17 @@ $slack->click('approve', as: 'Dana Reyes');
 $slack->click('assign_team', value: 'support');
 ```
 
+For a modal, `submit()` fills in and submits it, `fill()` only fills it in, and `close()` closes it. `modal()` returns the open view with its `state` and `errors`, or null:
+
+```php
+$slack->click('cancel_order', as: 'Dana Reyes');
+$slack->submit(['reason' => 'fraud', 'refund_on' => '2020-01-01']);
+
+expect($slack->modal()['errors'])->toHaveKey('refund_on');
+```
+
+`submit()` throws when Slack itself would refuse the submission, such as for an empty required field.
+
 Give each test its own temporary directory, because parallel tests would share the default one. `Notification::fake()` stops notifications before they reach the mock, so do not combine them.
 
 ## What the page shows
@@ -143,7 +183,9 @@ Messages sent to a webhook, including legacy attachments, appear in their own ch
 
 ![A webhook alert with a colored bar, fields and a footer](docs/webhook.png)
 
-It does not draw link previews, custom workspace emoji, metadata, or `link_names`. Open a message's Payload to read those. Block types the channel package cannot build show a red "cannot draw" box.
+It also draws the inputs modals use: text, email, URL and number fields, date and time pickers, checkboxes, radio buttons, and single and multiple menus. It does not draw file uploads, rich text inputs, overflow menus or menus with external options.
+
+It does not draw link previews, custom workspace emoji, metadata, or `link_names`. Open a message's Payload to read those. Other block types show a red "cannot draw" box.
 
 ## Develop
 

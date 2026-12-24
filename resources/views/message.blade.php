@@ -9,6 +9,7 @@
     $emoji = isset($payload['icon_emoji']) ? SlackMarkup::emoji($payload['icon_emoji']) : null;
     $autoLink = ($payload['parse'] ?? null) !== 'none';
     $blocks = $payload['blocks'] ?? [];
+    $state = $message['state'] ?? [];
 @endphp
 <article class="message" data-ts="{{ $message['ts'] }}">
     @if (isset($payload['icon_url']))

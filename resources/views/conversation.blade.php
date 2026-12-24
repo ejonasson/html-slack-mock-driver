@@ -1,10 +1,11 @@
 @php
     use Ejonasson\SlackMock\SlackUser;
 
-    $people = $messages->pluck('user')->filter()->unique()->map(SlackUser::id(...))->values();
+    $people = $messages->pluck('user')->push($modal['user'] ?? null)->filter()->unique()->map(SlackUser::id(...))->values();
     $replies = $messages->filter(fn (array $message): bool => isset($message['payload']['thread_ts']))->reject(fn (array $message): bool => isset($message['deleted']))->groupBy('payload.thread_ts');
     $messages = $messages->reject(fn (array $message): bool => isset($message['deleted']) && ! $replies->has($message['ts']));
     $channels = $messages->groupBy('channel');
+    $channelNames = $channels->keys();
     $threads = $messages->filter(fn (array $message): bool => $replies->has($message['ts']));
     $latest = $messages->last();
 @endphp
@@ -20,7 +21,7 @@
         body { margin: 0; color: #1d1c1d; background: #fff; font: 15px/1.46668 Lato, "Helvetica Neue", Helvetica, Arial, sans-serif; }
         a { color: #1264a3; text-decoration: none; }
         a:hover { text-decoration: underline; }
-        button, select { font: inherit; }
+        button, select, input, textarea { font: inherit; }
         h1, h2, h3, p { margin: 0; font-size: inherit; }
 
         .workspace { display: flex; min-height: 100vh; }
@@ -83,14 +84,39 @@
         .button.solid { border-color: #007a5a; background: #007a5a; color: #fff; }
         .button.solid.danger { border-color: #e01e5a; background: #e01e5a; color: #fff; }
         .select { max-width: 220px; padding: 4px 8px; border: 1px solid #bbbabb; border-radius: 8px; background: #fff; color: #1d1c1d; font-size: 13px; }
+        .input { display: block; width: 100%; padding: 7px 12px; border: 1px solid #868686; border-radius: 8px; background: #fff; color: #1d1c1d; }
+        .input.short { width: auto; }
+        textarea.input { resize: vertical; }
+        .choices { display: grid; gap: 6px; }
+        .choices.menu { width: 100%; max-height: 160px; overflow: auto; padding: 8px 12px; border: 1px solid #868686; border-radius: 8px; }
+        .choices label { display: flex; align-items: baseline; gap: 8px; cursor: pointer; }
+        .choices .muted { display: block; }
+        .choices input { accent-color: #1264a3; }
+        .block-input { margin: 16px 0; }
+        .block-input .label { margin-bottom: 6px; font-weight: 700; }
+        .block-input .label .muted { font-weight: 400; }
+        .block-input > .muted { margin-top: 4px; }
+        .block-input .select { max-width: 100%; padding: 7px 12px; border-color: #868686; font-size: inherit; }
+        .block-input:has(.field-error) :is(.input, .select, .menu) { border-color: #e01e5a; box-shadow: 0 0 0 1px #e01e5a; }
+        .field-error { margin-top: 4px; color: #b0103f; font-size: 13px; }
         [data-busy] { opacity: .5; pointer-events: none; }
         .act-as { display: block; padding: 12px 8px 0; font-size: 12px; }
         .act-as input { width: 100%; margin-top: 4px; padding: 4px 8px; border: 1px solid #8d6a8e; border-radius: 6px; background: #350d36; color: #fff; font: inherit; }
-        .notice { position: fixed; bottom: 24px; left: 50%; max-width: min(560px, calc(100vw - 32px)); padding: 10px 16px; border-radius: 8px; background: #b0103f; color: #fff; font-size: 13px; overflow-wrap: anywhere; transform: translateX(-50%); }
+        .notice { position: fixed; bottom: 12px; left: 50%; max-width: min(560px, calc(100vw - 32px)); padding: 10px 16px; border-radius: 8px; background: #b0103f; color: #fff; font-size: 13px; overflow-wrap: anywhere; transform: translateX(-50%); margin: 0; border: 0; inset-block-start: auto; }
         dialog { width: 440px; max-width: calc(100vw - 32px); padding: 24px; border: 0; border-radius: 8px; box-shadow: 0 18px 48px rgb(0 0 0 / 35%); }
         dialog::backdrop { background: rgb(0 0 0 / 50%); }
         dialog h3 { margin-bottom: 12px; font-size: 20px; font-weight: 900; }
         dialog footer { display: flex; justify-content: flex-end; gap: 12px; margin-top: 24px; }
+        .modal { width: 520px; max-height: min(720px, calc(100vh - 128px)); padding: 0; flex-direction: column; }
+        .modal[open] { display: flex; }
+        .modal > header { display: flex; align-items: center; gap: 12px; padding: 16px 20px; }
+        .modal > header h2 { flex: 1; min-width: 0; font-size: 20px; font-weight: 900; overflow-wrap: anywhere; }
+        .modal > header button { padding: 0 6px; border: 0; background: none; color: #616061; font-size: 24px; line-height: 1; cursor: pointer; }
+        .modal-body { flex: 1; min-height: 0; overflow: auto; padding: 0 20px; }
+        .modal-body > .block { max-width: none; }
+        .modal > footer { align-items: center; margin: 0; padding: 16px 20px; border-top: 1px solid #ddd; }
+        .modal > footer .muted { flex: 1; }
+        .modal > footer .button { padding: 7px 14px 8px; font-size: 15px; }
 
         .attachment { display: flex; gap: 12px; max-width: 600px; margin: 6px 0; }
         .attachment::before { content: ""; flex: 0 0 4px; border-radius: 8px; background: var(--bar, #ddd); }
@@ -158,8 +184,12 @@
             @endforeach
         </aside>
     @endforeach
+
+    @if ($modal)
+        @include('slack-mock::modal')
+    @endif
 </div>
-<div class="notice" role="alert" hidden></div>
+<div class="notice" role="alert" popover="manual"></div>
 <script>
     const live = 'live' in document.body.dataset
     const connected = document.body.dataset.live === 'connected'
@@ -171,48 +201,107 @@
 
     const warn = text => {
         notice.textContent = text
-        notice.hidden = ! text
+        // A popover opened last is drawn above an open modal.
+        notice.hidePopover()
+        if (text) notice.showPopover()
     }
     const showActor = () => {
         const input = document.querySelector('[data-act-as]')
         if (input) input.value = localStorage.getItem('slack-mock-act-as') ?? input.value
     }
+    const valueOf = field => field.matches('input, select, textarea')
+        ? field.value
+        : [...field.querySelectorAll('input:checked')].map(input => input.value)
+    const modalFields = () => [...document.querySelectorAll('[data-modal] [data-field]')]
+    const isSameField = (a, b) => a.dataset.field === b.dataset.field && a.dataset.block === b.dataset.block
+    const showModal = () => {
+        const modal = document.querySelector('[data-modal]')
+        if (! modal) return
+        modalFields().forEach(field => field.shownValue = JSON.stringify(valueOf(field)))
+        modal.showModal()
+        modal.querySelector('[autofocus], input[type=text], textarea')?.focus()
+    }
+    // Remembers what someone has typed but not sent, so a new copy of the page does not lose it.
+    const keepModal = () => {
+        const old = document.querySelector('[data-modal]')
+        const typed = modalFields().filter(field => JSON.stringify(valueOf(field)) !== field.shownValue)
+        const focused = document.activeElement
+        const scroll = old?.querySelector('.modal-body').scrollTop
+
+        return () => {
+            const modal = document.querySelector('[data-modal]')
+            if (! old || modal?.dataset.modal !== old.dataset.modal) return
+
+            modalFields().forEach(field => {
+                const previous = typed.find(other => isSameField(field, other))
+                if (previous && field.matches('input, select, textarea')) field.value = previous.value
+                else if (previous) field.querySelectorAll('input').forEach(input => input.checked = valueOf(previous).includes(input.value))
+
+                if (focused.closest('[data-field]') && isSameField(field, focused.closest('[data-field]'))) {
+                    const target = field.matches('input, select, textarea') ? field : [...field.querySelectorAll('input')].find(input => input.value === focused.value)
+                    target?.focus()
+                    if (target?.matches('textarea, input[type=text]')) target.setSelectionRange(focused.selectionStart, focused.selectionEnd)
+                }
+            })
+            modal.querySelector('.modal-body').scrollTop = scroll
+        }
+    }
     const refresh = async (force = false) => {
         const turn = ++refreshes
         const html = await (await fetch(page)).text()
         const next = new DOMParser().parseFromString(html, 'text/html').querySelector('.workspace')
-        const busy = document.querySelector('dialog[open], [data-act-as]:focus, select:focus, [data-busy]')
+        const busy = document.querySelector('dialog[open]:not([data-modal]), [data-act-as]:focus, select:focus, [type^=date]:focus, [type=time]:focus, [data-busy]')
 
         // A newer refresh has started, or replacing the page would interrupt someone.
         if (turn !== refreshes || ! next || (! force && (busy || next.outerHTML === rendered))) return
 
+        const restoreModal = keepModal()
         rendered = next.outerHTML
         document.querySelector('.workspace').replaceWith(next)
         showActor()
+        showModal()
+        restoreModal()
 
         const has = (name, value) => [...document.querySelectorAll(`[data-${name}-pane]`)].some(pane => Object.values(pane.dataset).includes(value))
         if (! current.channel || ! has('channel', current.channel)) return showFromHash()
         show(current.channel, current.thread && has('thread', current.thread) ? current.thread : null)
     }
-    const act = async (control, value) => {
-        const { action, block } = control.dataset
-        const message = control.closest('.message').dataset.ts
-        const as = document.querySelector('[data-act-as]').value.trim() || null
-        const shown = control.closest('dialog')?.previousElementSibling ?? control
+    const send = async (path, control, body) => {
+        let problem = ''
 
         warn('')
-        shown.dataset.busy = ''
+        control.dataset.busy = ''
         try {
-            const response = await fetch(`${page}/click`, {
+            const response = await fetch(`${page}/${path}`, {
                 method: 'POST',
                 headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Slack-Mock': '1' },
-                body: JSON.stringify({ action, block, message, value, as }),
+                body: JSON.stringify(body),
             })
-            if (! response.ok) warn((await response.json()).message)
+            if (! response.ok) problem = (await response.json()).message
         } catch {
-            warn('The mock did not get an answer. Check the app\'s log.')
+            problem = 'The mock did not get an answer. Check the app\'s log.'
         }
         await refresh(true)
+        warn(problem)
+    }
+    const typedFields = () => {
+        const fields = {}
+        modalFields().forEach(field => (fields[field.dataset.block] ??= {})[field.dataset.field] = valueOf(field))
+        return fields
+    }
+    const act = (control, value) => {
+        const { action, block } = control.dataset
+        const modal = control.closest('[data-modal]')
+        const shown = control.closest('dialog:not([data-modal])')?.previousElementSibling ?? control
+
+        return send('click', shown, modal
+            ? { action, block, value, as: modal.dataset.user, fields: typedFields() }
+            : { action, block, value, as: document.querySelector('[data-act-as]').value.trim() || null, message: control.closest('.message').dataset.ts })
+    }
+    const closeModal = (control, all) => {
+        const modal = control.closest('[data-modal]')
+        // A saved copy has no app behind it, but closing the modal still shows the conversation.
+        return live ? send('close', control, { as: modal.dataset.user, all }) : modal.close()
     }
     const show = (channel, thread) => {
         current = { channel, thread }
@@ -240,13 +329,27 @@
         if ('confirm' in target.dataset) target.nextElementSibling.showModal()
         if ('dismiss' in target.dataset) target.closest('dialog').close()
         // A link button opens its link even when the app takes no clicks.
+        if (target.dataset.close) closeModal(target, target.dataset.close === 'all')
+        if (live && 'submit' in target.dataset) send('submit', target, { as: target.closest('[data-modal]').dataset.user, fields: typedFields() })
         if (live && target.dataset.action && (connected || target.matches('button'))) act(target)
     })
     document.addEventListener('change', event => {
-        if (live && event.target.matches('select[data-action]') && event.target.value) act(event.target, event.target.value)
+        const field = event.target.closest('[data-field][data-action]')
+        if (! live || ! field || field.matches('[type=text], textarea') || (field.matches('select') && ! field.value)) return
+        act(field, valueOf(field))
     })
+    document.addEventListener('keydown', event => {
+        if (live && event.key === 'Enter' && event.target.matches('[type=text][data-field][data-action]')) act(event.target, valueOf(event.target))
+    })
+    // Escape closes the modal in Slack too, which the app may want to know. The event does not bubble.
+    document.addEventListener('cancel', event => {
+        if (! event.target.matches('[data-modal]')) return
+        event.preventDefault()
+        closeModal(event.target, true)
+    }, true)
     addEventListener('hashchange', showFromHash)
     showFromHash()
+    showModal()
 
     if (live) {
         showActor()

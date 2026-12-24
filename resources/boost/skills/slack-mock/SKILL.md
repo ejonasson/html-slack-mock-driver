@@ -30,9 +30,24 @@ php artisan slack-mock:click assign_team --value=support
 ```
 
 - The argument is an `action_id` or the visible text. `--message=<ts>` and `--block=<block_id>` narrow it. A response other than 2xx fails the command.
-- The app's replies through `Http` to the `response_url`, `chat.postMessage`, `chat.postEphemeral`, `chat.update` and `chat.delete` change the conversation. Other methods, such as `views.open`, return `unknown_method`.
+- The app's replies through `Http` to the `response_url`, `chat.postMessage`, `chat.postEphemeral`, `chat.update`, `chat.delete`, `views.open`, `views.push` and `views.update` change the conversation. Other methods return `unknown_method`.
 - Requests from a Slack SDK or raw Guzzle are not caught and can reach Slack. Check how the app calls Slack before clicking.
 - A person can click at `/slack-mock` in the running app, in the `local` and `testing` environments only.
+
+## Use a modal
+
+A click whose handler calls `views.open` opens a modal for that person. `slack-mock:click` then prints the modal's title and fields.
+
+```bash
+php artisan slack-mock:submit --field=reason=fraud --field="message=On its way"
+php artisan slack-mock:close
+```
+
+- `--field` takes an `action_id`, `block_id` or label. Repeat it for several fields, or for several values of one field.
+- The command fails, and prints why, when a required field is empty or the app returns `response_action: errors`. The modal stays open.
+- A `trigger_id` works once, within 3 seconds.
+- `index.html` shows the modal only while it is open. Copy or capture it before submitting.
+- In a test: `$slack->submit(['reason' => 'fraud'])`, `$slack->close()`, and `$slack->modal()`, which returns the open view with `state` and `errors`, or null.
 
 ## In a Pest test
 
@@ -52,4 +67,4 @@ Pass a temporary directory, because parallel tests share the default one. `Notif
 
 The page opens on the newest message's channel and thread. Add `#<ts>` or `#<channel>` to the URL to open another. Capture it with `agent-browser open file://…/index.html` and `screenshot --full`, or publish the file as a page.
 
-The page does not draw link previews (`unfurl_*`), custom workspace emoji, metadata, or `link_names`; read those under Payload. Blocks the package has no builder for show a red "cannot draw" box. Buttons in the saved file do nothing; click first, then share it.
+The page does not draw link previews (`unfurl_*`), custom workspace emoji, metadata, or `link_names`; read those under Payload. Blocks the mock does not know show a red "cannot draw" box. Buttons in the saved file do nothing; click first, then share it.

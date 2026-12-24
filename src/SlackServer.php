@@ -48,6 +48,8 @@ class SlackServer
         if ($uri->getHost() === 'slack.com') {
             try {
                 $result = ['ok' => true, ...$this->call(Str::after($uri->getPath(), '/api/'), $body)];
+            } catch (InvalidView $exception) {
+                $result = ['ok' => false, 'error' => 'invalid_arguments', 'response_metadata' => ['messages' => $exception->problems]];
             } catch (InvalidArgumentException $exception) {
                 $result = ['ok' => false, 'error' => $exception->getMessage()];
             }
@@ -105,6 +107,17 @@ class SlackServer
                 $message = $this->delete($body['ts']);
 
                 return ['channel' => $message['channel'], 'ts' => $message['ts']];
+
+            case 'views.open':
+            case 'views.push':
+            case 'views.update':
+                $modals = new Modals($this->slack);
+
+                return ['view' => $modals->describe(match ($method) {
+                    'views.open' => $modals->open((string) ($body['trigger_id'] ?? ''), $body['view'] ?? null),
+                    'views.push' => $modals->push((string) ($body['trigger_id'] ?? ''), $body['view'] ?? null),
+                    'views.update' => $modals->update($body['view_id'] ?? null, $body['external_id'] ?? null, $body['view'] ?? null, $body['hash'] ?? null),
+                })];
 
             default:
                 throw new InvalidArgumentException('unknown_method');

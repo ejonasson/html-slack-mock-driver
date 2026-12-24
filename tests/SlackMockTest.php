@@ -1,7 +1,6 @@
 <?php
 
 use Dom\Element;
-use Dom\HTMLDocument;
 use Ejonasson\SlackMock\SlackMarkup;
 use Ejonasson\SlackMock\SlackMock;
 use Illuminate\Http\Request;
@@ -56,22 +55,6 @@ function sendToSlack(SlackMessage|LegacySlackMessage $message, string $channel =
             return $this->message;
         }
     });
-}
-
-/**
- * @return array<int, Element>
- */
-function slackElements(SlackMock $slack, string $selector): array
-{
-    return iterator_to_array(HTMLDocument::createFromString(File::get($slack->htmlPath()))->querySelectorAll($selector));
-}
-
-/**
- * @return array<int, string>
- */
-function slackTexts(SlackMock $slack, string $selector): array
-{
-    return array_map(fn (Element $element): string => Str::squish((string) $element->textContent), slackElements($slack, $selector));
 }
 
 it('threads a notification and a person\'s reply under the message Slack returned a ts for', function () {
@@ -350,7 +333,7 @@ it('answers Slack API calls it cannot perform with Slack\'s error', function (st
 })->with([
     'a person\'s message' => ['chat.update', fn (string $ts) => ['channel' => 'dev-leads', 'ts' => $ts, 'text' => 'Changed'], 'cant_update_message'],
     'another channel' => ['chat.delete', fn (string $ts) => ['channel' => 'general', 'ts' => $ts], 'message_not_found'],
-    'unsupported method' => ['views.open', fn () => [], 'unknown_method'],
+    'unsupported method' => ['views.publish', fn () => [], 'unknown_method'],
 ]);
 
 it('rejects a response_url after 30 minutes', function () {

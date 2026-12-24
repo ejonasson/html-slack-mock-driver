@@ -22,12 +22,11 @@ use Psr\Http\Message\RequestInterface;
  * payload; only their HTTP transport is replaced, so what renders is what Slack would get.
  *
  * @phpstan-type RecordedMessage array{ts: string, channel: string, user: string|null, payload: array<string, mixed>, visible_to?: string, state?: array<string, array<string, array<string, mixed>>>, deleted?: bool}
+ *
+ * @phpstan-import-type ModalData from Modals
  */
 class SlackMock
 {
-    /** @internal */
-    public const array INTERACTIVE = ['button', 'static_select', 'users_select'];
-
     private readonly string $directory;
 
     public function __construct()
@@ -87,16 +86,65 @@ class SlackMock
 
     /**
      * Uses a button or menu, and waits for the app to handle it. Throws when the app does not answer with a 2xx status.
+     * While the person has a modal open, only the controls in the modal can be used.
      *
      * @param  string  $action  The control's action_id, or the text on it
      * @param  string|null  $as  Who clicks
      * @param  string|null  $message  The ts of the message; by default the newest one with a matching control
-     * @param  string|null  $value  For a menu, the option or person to choose
+     * @param  string|array<int, string>|null  $value  For a menu, the option or person to choose
      * @param  string|null  $block  The block_id, when several controls in the message match
      */
-    public function click(string $action, ?string $as = null, ?string $message = null, ?string $value = null, ?string $block = null): void
+    public function click(string $action, ?string $as = null, ?string $message = null, string|array|null $value = null, ?string $block = null): void
     {
         (new Interaction($this))->click($action, $as, $message, $value, $block);
+    }
+
+    /**
+     * The view on top of the open modal, as Slack describes it to the app, with its user and the errors it shows by block_id.
+     *
+     * @param  string|null  $as  Whose modal; by default the newest one
+     * @return array<string, mixed>|null
+     */
+    public function modal(?string $as = null): ?array
+    {
+        $modals = new Modals($this);
+        $open = $modals->current($as);
+
+        return $open === null ? null : [
+            ...$modals->describe($open),
+            'state' => ['values' => $modals->state($open)],
+            'user' => $open['user'],
+            'errors' => $open['errors'],
+        ];
+    }
+
+    /**
+     * Types or chooses values in the open modal without submitting it.
+     *
+     * @param  array<string, mixed>  $fields  Values by action_id, block_id or label. A list for a control that takes several.
+     */
+    public function fill(array $fields, ?string $as = null): void
+    {
+        (new Interaction($this))->fill($fields, $as);
+    }
+
+    /**
+     * Submits the open modal, and applies the app's answer to it. Throws when Slack would not submit it, or when the
+     * app fails. Errors the app returns for a field do not throw: they are in modal()['errors'].
+     *
+     * @param  array<string, mixed>  $fields  Values to fill in first
+     */
+    public function submit(array $fields = [], ?string $as = null): void
+    {
+        (new Interaction($this))->submit($fields, $as);
+    }
+
+    /**
+     * Closes the top view of the open modal, or with $all the whole modal.
+     */
+    public function close(?string $as = null, bool $all = false): void
+    {
+        (new Interaction($this))->close($as, $all);
     }
 
     /** @return Collection<int, RecordedMessage> */
@@ -117,7 +165,7 @@ class SlackMock
 
     public function reset(): void
     {
-        File::delete([$this->logPath(), $this->htmlPath()]);
+        File::delete([$this->logPath(), $this->modalPath(), $this->htmlPath()]);
     }
 
     public function htmlPath(): string
@@ -128,6 +176,11 @@ class SlackMock
     private function logPath(): string
     {
         return $this->directory.'/messages.jsonl';
+    }
+
+    private function modalPath(): string
+    {
+        return $this->directory.'/modals.json';
     }
 
     /**
@@ -218,19 +271,43 @@ class SlackMock
     }
 
     /**
-     * Queue workers and web requests can post at once, and each rewrites the log and the page.
+     * @internal
      *
+     * @return ModalData
+     */
+    public function modalData(): array
+    {
+        return File::exists($this->modalPath())
+            ? json_decode(File::get($this->modalPath()), true, flags: JSON_THROW_ON_ERROR)
+            : ['views' => [], 'triggers' => []];
+    }
+
+    /**
+     * @internal
+     *
+     * @param  Closure(ModalData): ModalData  $change
+     * @return ModalData
+     */
+    public function changeModals(Closure $change): array
+    {
+        return $this->locked(function ($log) use ($change): array {
+            $data = $change($this->modalData());
+
+            // Replacing the file keeps readers, which take no lock, from seeing half of it.
+            File::replace($this->modalPath(), json_encode($data, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
+            File::put($this->htmlPath(), $this->render($this->decode((string) stream_get_contents($log))));
+
+            return $data;
+        });
+    }
+
+    /**
      * @param  Closure(Collection<int, RecordedMessage>): array{Collection<int, RecordedMessage>, RecordedMessage}  $change
      * @return RecordedMessage
      */
     private function write(Closure $change): array
     {
-        File::ensureDirectoryExists($this->directory);
-
-        $log = fopen($this->logPath(), 'c+') ?: throw new LogicException("Cannot open {$this->logPath()}.");
-        flock($log, LOCK_EX);
-
-        try {
+        return $this->locked(function ($log) use ($change): array {
             [$messages, $message] = $change($this->decode((string) stream_get_contents($log)));
             $page = $this->render($messages);
 
@@ -240,11 +317,31 @@ class SlackMock
                 ->map(fn (array $message): string => json_encode($message, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)."\n")
                 ->implode(''));
             File::put($this->htmlPath(), $page);
+
+            return $message;
+        });
+    }
+
+    /**
+     * Queue workers and web requests can post at once, and each rewrites the stored conversation and the page.
+     *
+     * @template T
+     *
+     * @param  Closure(resource): T  $write  Receives the open message log
+     * @return T
+     */
+    private function locked(Closure $write): mixed
+    {
+        File::ensureDirectoryExists($this->directory);
+
+        $log = fopen($this->logPath(), 'c+') ?: throw new LogicException("Cannot open {$this->logPath()}.");
+        flock($log, LOCK_EX);
+
+        try {
+            return $write($log);
         } finally {
             fclose($log);
         }
-
-        return $message;
     }
 
     /**
@@ -260,12 +357,12 @@ class SlackMock
         }
 
         if (isset($payload['blocks'])) {
-            $payload['blocks'] = array_map($this->named(...), $payload['blocks']);
+            $payload['blocks'] = array_map(Control::named(...), $payload['blocks']);
         }
 
         foreach ($payload['attachments'] ?? [] as $index => $attachment) {
             if (isset($attachment['blocks'])) {
-                $payload['attachments'][$index]['blocks'] = array_map($this->named(...), $attachment['blocks']);
+                $payload['attachments'][$index]['blocks'] = array_map(Control::named(...), $attachment['blocks']);
             }
         }
 
@@ -273,34 +370,11 @@ class SlackMock
     }
 
     /**
-     * @param  array<string, mixed>  $block
-     * @return array<string, mixed>
-     */
-    private function named(array $block): array
-    {
-        $block['block_id'] ??= Str::random(5);
-
-        $name = fn (array $element): array => in_array($element['type'] ?? null, self::INTERACTIVE, true)
-            ? [...$element, 'action_id' => $element['action_id'] ?? Str::random(5)]
-            : $element;
-
-        if (isset($block['elements'])) {
-            $block['elements'] = array_map($name, $block['elements']);
-        }
-
-        if (isset($block['accessory'])) {
-            $block['accessory'] = $name($block['accessory']);
-        }
-
-        return $block;
-    }
-
-    /**
      * @param  Collection<int, RecordedMessage>  $messages
      */
     private function render(Collection $messages, bool $live = false): string
     {
-        return view('slack-mock::conversation', ['messages' => $messages, 'live' => $live])->render();
+        return view('slack-mock::conversation', ['messages' => $messages, 'live' => $live, 'modal' => (new Modals($this))->current()])->render();
     }
 
     /**
