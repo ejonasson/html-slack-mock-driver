@@ -141,7 +141,7 @@
             </h2>
             @include('slack-mock::message', ['message' => $parent, 'replies' => null, 'broadcastFrom' => null, 'broadcastTo' => null])
             @php($replyCount = $replies[$parent['ts']]->reject(fn (array $reply): bool => $reply['ephemeral'] ?? false)->count())
-            <div class="separator">{{ $replyCount }} {{ Str::plural('reply', $replyCount) }}</div>
+            <div class="separator">{{ $replyCount > 0 ? $replyCount.' '.Str::plural('reply', $replyCount) : '' }}</div>
             @foreach ($replies[$parent['ts']] as $reply)
                 @include('slack-mock::message', [
                     'message' => $reply,

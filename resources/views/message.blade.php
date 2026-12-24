@@ -65,7 +65,7 @@
 
         @if ($replies || $broadcastFrom)
             <button type="button" class="open-thread" data-open-thread="{{ $broadcastFrom ?? $message['ts'] }}" data-open-thread-channel="{{ $message['channel'] }}">
-                {{ $broadcastFrom ? 'View thread' : $replyCount.' '.Str::plural('reply', $replyCount) }}
+                {{ $broadcastFrom || $replyCount === 0 ? 'View thread' : $replyCount.' '.Str::plural('reply', $replyCount) }}
             </button>
         @endif
     </div>

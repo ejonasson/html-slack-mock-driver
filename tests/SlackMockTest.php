@@ -266,6 +266,14 @@ it('answers the app\'s own Web API calls ahead of its Http fakes, in JSON or for
     Http::assertSentCount(1);
 });
 
+it('still links a thread that holds only an ephemeral message', function () {
+    $question = $this->slack->post('How many cats?', as: 'Sam Ortiz', channel: 'C0HELP');
+    $this->slack->callWebApi('chat.postEphemeral', ['channel' => 'C0HELP', 'user' => 'U0SAM', 'text' => 'Connect first', 'thread_ts' => $question['ts']]);
+
+    expect(slackTexts($this->slack, '.channel .open-thread'))->toBe(['View thread'])
+        ->and(slackTexts($this->slack, '[data-thread-pane] .separator'))->toBe(['']);
+});
+
 it('shows the app\'s reactions until it removes them, with Slack\'s errors', function () {
     $question = $this->slack->post('How many cats?', as: 'Dana Reyes', channel: 'C0HELP');
     $ephemeral = $this->slack->callWebApi('chat.postEphemeral', ['channel' => 'C0HELP', 'user' => 'U0DANA', 'text' => 'Only you']);
