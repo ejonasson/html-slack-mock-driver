@@ -1,0 +1,239 @@
+<?php
+
+use Dom\Element;
+use Dom\HTMLDocument;
+use Illuminate\Notifications\Channels\SlackWebhookChannel;
+use Illuminate\Notifications\Events\NotificationSent;
+use Illuminate\Notifications\Messages\SlackAttachment;
+use Illuminate\Notifications\Messages\SlackMessage as LegacySlackMessage;
+use Illuminate\Notifications\Notification as BaseNotification;
+use Illuminate\Notifications\Slack\BlockKit\Blocks\ActionsBlock;
+use Illuminate\Notifications\Slack\BlockKit\Blocks\ContextBlock;
+use Illuminate\Notifications\Slack\BlockKit\Blocks\SectionBlock;
+use Illuminate\Notifications\Slack\BlockKit\Elements\ImageElement;
+use Illuminate\Notifications\Slack\SlackChannel;
+use Illuminate\Notifications\Slack\SlackMessage;
+use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Notification;
+use Illuminate\Support\Str;
+use Shelterluv\SlackMock\SlackMarkup;
+use Shelterluv\SlackMock\SlackMock;
+use Shelterluv\SlackMock\SlackMockServiceProvider;
+
+use function Pest\Laravel\artisan;
+
+beforeEach(function () {
+    config([
+        'services.slack.notifications' => ['bot_user_oauth_token' => null, 'channel' => null],
+        'services.slack.referrals' => ['url' => null, 'channel' => 'dev-referrals'],
+    ]);
+
+    $this->directory = sys_get_temp_dir().'/slack-mock-'.Str::random(12);
+    $this->slack = SlackMock::enable($this->directory);
+});
+
+afterEach(fn () => File::deleteDirectory($this->directory));
+
+function sendToSlack(SlackMessage|LegacySlackMessage $message, string $channel = '#dev-leads'): void
+{
+    Notification::route('slack', $channel)->notify(new class($message) extends BaseNotification
+    {
+        public function __construct(private readonly SlackMessage|LegacySlackMessage $message)
+        {
+        }
+
+        /** @return array<int, string> */
+        public function via(): array
+        {
+            return ['slack'];
+        }
+
+        public function toSlack(): SlackMessage|LegacySlackMessage
+        {
+            return $this->message;
+        }
+    });
+}
+
+/**
+ * @return array<int, Element>
+ */
+function slackElements(SlackMock $slack, string $selector): array
+{
+    return iterator_to_array(HTMLDocument::createFromString(File::get($slack->htmlPath()))->querySelectorAll($selector));
+}
+
+/**
+ * @return array<int, string>
+ */
+function slackTexts(SlackMock $slack, string $selector): array
+{
+    return array_map(fn (Element $element): string => Str::squish((string) $element->textContent), slackElements($slack, $selector));
+}
+
+it('threads a notification and a person\'s reply under the message Slack returned a ts for', function () {
+    $timestamps = [];
+    Event::listen(function (NotificationSent $event) use (&$timestamps) {
+        $timestamps[] = $event->response->json('ts');
+    });
+
+    sendToSlack((new SlackMessage)->text('Import started'));
+    sendToSlack((new SlackMessage)->text('Unrelated message'));
+    $this->slack->post('Is it done?', as: 'Dana Reyes', thread: $timestamps[0]);
+    sendToSlack((new SlackMessage)->text('Import finished')->threadTimestamp($timestamps[0]));
+
+    expect($timestamps)->toHaveCount(3)->and(array_unique($timestamps))->toHaveCount(3)
+        ->and(slackTexts($this->slack, "[data-thread-pane='{$timestamps[0]}'] .message-main > .text"))->toBe(['Import started', 'Is it done?', 'Import finished'])
+        ->and(slackTexts($this->slack, '[data-channel-pane="dev-leads"] .message-main > .text'))->toBe(['Import started', 'Unrelated message'])
+        ->and(slackTexts($this->slack, '[data-channel-pane="dev-leads"] .open-thread'))->toBe(['2 replies']);
+});
+
+it('shows a broadcast reply in the channel as well as in the thread', function () {
+    $parent = $this->slack->post('Import started', channel: 'dev-leads');
+    sendToSlack((new SlackMessage)->text('Import finished')->threadTimestamp($parent['ts'])->broadcastReply());
+
+    expect(slackTexts($this->slack, '[data-channel-pane="dev-leads"] .message-main > .text'))->toBe(['Import started', 'Import finished'])
+        ->and(slackTexts($this->slack, '[data-thread-pane] .message-main > .text'))->toBe(['Import started', 'Import finished'])
+        ->and(slackTexts($this->slack, '[data-thread-pane] .muted'))->toBe(['Also sent to # dev-leads']);
+});
+
+it('rejects a reply to a ts that does not start a thread in that channel', function (Closure $thread, string $channel) {
+    $parent = $this->slack->post('Import started', channel: 'dev-leads');
+    $reply = $this->slack->post('On it', as: 'Dana Reyes', thread: $parent['ts']);
+
+    expect(fn () => sendToSlack((new SlackMessage)->text('Lost')->threadTimestamp($thread($parent, $reply)), $channel))
+        ->toThrow(RuntimeException::class, 'thread_not_found')
+        ->and($this->slack->messages())->toHaveCount(2);
+})->with([
+    'unknown ts' => [fn () => '1.000001', 'dev-leads'],
+    'ts of a reply' => [fn (array $parent, array $reply) => $reply['ts'], 'dev-leads'],
+    'another channel' => [fn (array $parent) => $parent['ts'], 'dev-other'],
+]);
+
+it('renders every block and element the package can build', function () {
+    sendToSlack((new SlackMessage)
+        ->username('Lead Bot')
+        ->emoji(':bee:')
+        ->text('Preview only')
+        ->headerBlock('New lead :tada:')
+        ->sectionBlock(function (SectionBlock $block) {
+            $block->text('*Bold* and _italic_')->markdown();
+            $block->field("*Plan*\nPro")->markdown();
+            $block->field('*Literal*');
+            $block->accessory(new ImageElement('https://example.com/dog.png', 'A dog'));
+        })
+        ->dividerBlock()
+        ->contextBlock(function (ContextBlock $block) {
+            $block->image('https://example.com/icon.png', 'Icon');
+            $block->text('Sent by the importer');
+        })
+        ->imageBlock('https://example.com/chart.png', 'A chart', fn ($image) => $image->title('Adoptions'))
+        ->actionsBlock(function (ActionsBlock $block) {
+            $block->button('Open')->url('https://example.com/lead')->primary()->accessibilityLabel('Open the lead');
+            $block->button('Delete')->danger()->confirm('This cannot be undone.', fn ($dialog) => $dialog->confirm('Delete it'));
+            $block->staticSelect('')->placeholder('Assign')->addOption('Low', 'low')->addOption('High', 'high')->initialOption('high');
+            $block->usersSelect('')->placeholder('Pick someone')->initialUser('U123');
+        })
+        ->usingBlockKitTemplate('{"blocks":[{"type":"section","text":{"type":"plain_text","text":"From a template"}},{"type":"video"}]}'));
+
+    $texts = fn (string $selector): array => slackTexts($this->slack, ".channel .message {$selector}");
+    $attributes = fn (string $selector, string $attribute): array => array_map(
+        fn (Element $element): ?string => $element->getAttribute($attribute),
+        slackElements($this->slack, ".channel .message {$selector}"),
+    );
+
+    expect($texts('.message-header strong'))->toBe(['Lead Bot'])
+        ->and($texts('.avatar'))->toBe(['🐝'])
+        ->and($texts('.message-main > div.text'))->toBe([])
+        ->and($texts('.block-header'))->toBe(['New lead 🎉'])
+        ->and($texts('.block-section > div > .text'))->toBe(['Bold and italic', 'From a template'])
+        ->and($texts('.block-section > div > .text > strong'))->toBe(['Bold'])
+        ->and($texts('.fields > .text'))->toBe(['Plan Pro', '*Literal*'])
+        ->and($attributes('.block-section > img', 'alt'))->toBe(['A dog'])
+        ->and($texts('.block-divider'))->toHaveCount(1)
+        ->and($texts('.block-context'))->toBe(['Sent by the importer'])
+        ->and($attributes('.block-context img', 'src'))->toBe(['https://example.com/icon.png'])
+        ->and($texts('.block-image'))->toBe(['Adoptions'])
+        ->and($attributes('.block-image img', 'src'))->toBe(['https://example.com/chart.png'])
+        ->and($attributes('a.button.primary', 'href'))->toBe(['https://example.com/lead'])
+        ->and($attributes('a.button.primary', 'aria-label'))->toBe(['Open the lead'])
+        ->and($texts('.block-actions > .button.danger'))->toBe(['Delete'])
+        ->and($texts('dialog h3'))->toBe(['Are you sure?'])
+        ->and($texts('dialog .text'))->toBe(['This cannot be undone.'])
+        ->and($texts('dialog .button'))->toBe(['No', 'Delete it'])
+        ->and($texts('select option'))->toBe(['Assign', 'Low', 'High', 'Pick someone', '@U123'])
+        ->and($texts('select option[selected]'))->toBe(['High', '@U123'])
+        ->and($texts('.unsupported')[0])->toContain('video');
+});
+
+it('renders a webhook notification with a legacy attachment', function () {
+    sendToSlack((new LegacySlackMessage)
+        ->from('Referrals', ':fire:')
+        ->attachment(fn (SlackAttachment $attachment) => $attachment
+            ->title('New Referral!')
+            ->fields(['Referral Name' => 'Sam Ortiz', 'Referral Org' => 'Oak & Pine Rescue'])), config('services.slack.referrals.url'));
+
+    $texts = fn (string $selector): array => slackTexts($this->slack, "[data-channel-pane='dev-referrals'] .message {$selector}");
+
+    expect($texts('.avatar'))->toBe(['🔥'])
+        ->and($texts('.attachment > div > .title'))->toBe(['New Referral!'])
+        ->and($texts('.attachment .fields .title'))->toBe(['Referral Name', 'Referral Org'])
+        ->and($texts('.attachment .fields .text'))->toBe(['Sam Ortiz', 'Oak & Pine Rescue']);
+});
+
+it('converts Slack markup without letting message text become HTML', function (string $text, string $html) {
+    expect((string) SlackMarkup::render($text))->toBe($html);
+})->with([
+    'markup in text' => ['<img src=x onerror=alert(1)> & "q"', '&lt;img src=x onerror=alert(1)&gt; &amp; &quot;q&quot;'],
+    'script link' => ['<javascript:alert(1)|click>', '&lt;javascript:alert(1)|click&gt;'],
+    'quote in a link' => ['<https://a.com/"onclick="x|a>', '<a href="https://a.com/&quot;onclick=&quot;x" target="_blank" rel="noopener noreferrer">a</a>'],
+    'text escaped for Slack' => ['Oak &amp; Pine &lt;b&gt;', 'Oak &amp; Pine &lt;b&gt;'],
+    'labelled link' => ['<mailto:a@b.com|Email>', '<a href="mailto:a@b.com" target="_blank" rel="noopener noreferrer">Email</a>'],
+    'bare domain' => ['See example.com.', 'See <a href="http://example.com" target="_blank" rel="noopener noreferrer">example.com</a>.'],
+    'markers inside words' => ['snake_case_name 2*3*4', 'snake_case_name 2*3*4'],
+    'nested styles' => ['*a _b_* ~c~', '<strong>a <em>b</em></strong> <s>c</s>'],
+    'code is literal' => ['`*x* :bee: a.com`', '<code>*x* :bee: a.com</code>'],
+    'code block' => ["```\na\n  b\n```", "<pre>a\n  b</pre>"],
+    'quote' => ["a\n> b\n&gt; c\nd", "a\n<blockquote>b\nc</blockquote>d"],
+    'mentions' => ['<!here> <@U123|dana> <#C1|general>', '<span class="mention">@here</span> <span class="mention">@dana</span> <span class="mention">#general</span>'],
+    'date' => ['<!date^1392734382^{date_short} {time}|soon>', 'Feb 18, 2014 2:39 PM'],
+    'unknown emoji' => [':not_an_emoji: :+1::skin-tone-3:', ':not_an_emoji: 👍'],
+]);
+
+it('leaves bare addresses unlinked when the text is verbatim', function () {
+    expect((string) SlackMarkup::object(['type' => 'mrkdwn', 'text' => 'example.com <https://a.com|a>', 'verbatim' => true]))
+        ->toBe('example.com <a href="https://a.com" target="_blank" rel="noopener noreferrer">a</a>');
+});
+
+it('replies to the latest thread and resets from the command line', function () {
+    $this->slack->post('Import started', channel: 'dev-leads');
+
+    artisan('slack-mock:post', ['text' => 'First', '--as' => 'Dana Reyes', '--thread' => 'latest'])->assertSuccessful();
+    artisan('slack-mock:post', ['text' => 'Second', '--thread' => 'latest'])->assertSuccessful();
+
+    expect(slackTexts($this->slack, '[data-thread-pane] .message-main > .text'))->toBe(['Import started', 'First', 'Second']);
+
+    artisan('slack-mock:reset')->assertSuccessful();
+    artisan('slack-mock:post', ['text' => 'Third', '--thread' => 'latest'])->assertFailed();
+
+    expect($this->slack->messages())->toBeEmpty();
+});
+
+it('only replaces the real transport when configured outside production', function (string $environment, ?string $driver, bool $isMocked) {
+    foreach ([SlackMock::class, SlackChannel::class, SlackWebhookChannel::class] as $class) {
+        app()->offsetUnset($class);
+    }
+
+    config(['slack-mock.driver' => $driver]);
+    app()->detectEnvironment(fn (): string => $environment);
+
+    (new SlackMockServiceProvider(app()))->boot();
+
+    expect(app()->bound(SlackChannel::class))->toBe($isMocked)
+        ->and(app()->bound(SlackWebhookChannel::class))->toBe($isMocked);
+})->with([
+    'mock locally' => ['local', 'mock', true],
+    'unset locally' => ['local', null, false],
+    'mock in production' => ['production', 'mock', false],
+]);

@@ -1,0 +1,49 @@
+{
+    "name": "shelterluv/laravel-slack-mock",
+    "description": "Send Laravel Slack notifications to a local mock and render the conversation, with threads, as an HTML page",
+    "license": "proprietary",
+    "type": "library",
+    "require": {
+        "php": "^8.4",
+        "guzzlehttp/guzzle": "^7.15.2 || ^8.0.1",
+        "laravel/framework": "^13.0",
+        "laravel/slack-notification-channel": "^3.12"
+    },
+    "require-dev": {
+        "larastan/larastan": "^3.3",
+        "laravel/pint": "^1.21",
+        "orchestra/testbench": "^11.0",
+        "pestphp/pest": "^4.4 || ^5.0",
+        "pestphp/pest-plugin-laravel": "^4.1 || ^5.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "Shelterluv\\SlackMock\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "Shelterluv\\SlackMock\\Tests\\": "tests/"
+        }
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "Shelterluv\\SlackMock\\SlackMockServiceProvider"
+            ]
+        }
+    },
+    "config": {
+        "sort-packages": true,
+        "allow-plugins": {
+            "pestphp/pest-plugin": true
+        }
+    },
+    "scripts": {
+        "analyse": "vendor/bin/phpstan analyse --memory-limit=1G",
+        "format": "vendor/bin/pint",
+        "test": "vendor/bin/pest"
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

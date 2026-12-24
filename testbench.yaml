@@ -1,0 +1,2 @@
+providers:
+  - Shelterluv\SlackMock\SlackMockServiceProvider
