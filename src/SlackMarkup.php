@@ -1,6 +1,6 @@
 <?php
 
-namespace Shelterluv\SlackMock;
+namespace Ejonasson\SlackMock;
 
 use Illuminate\Support\Carbon;
 use Illuminate\Support\HtmlString;

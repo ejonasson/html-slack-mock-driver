@@ -1,5 +1,5 @@
 <?php
 
-use Shelterluv\SlackMock\Tests\TestCase;
+use Ejonasson\SlackMock\Tests\TestCase;
 
 uses(TestCase::class)->in(__DIR__);

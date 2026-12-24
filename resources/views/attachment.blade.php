@@ -1,5 +1,5 @@
 @php
-    use Shelterluv\SlackMock\SlackMarkup;
+    use Ejonasson\SlackMock\SlackMarkup;
 
     // Links work in every attachment, but Slack applies *bold* and the like only where mrkdwn_in says so.
     $markup = fn (?string $text, string $field) => SlackMarkup::render((string) $text, markdown: in_array($field, $attachment['mrkdwn_in'] ?? [], true), autoLink: $autoLink);

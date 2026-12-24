@@ -1,24 +1,40 @@
-# Laravel Slack Mock
+# HTML Slack Mock Driver for Laravel
 
-Sends Laravel Slack notifications to a local mock and renders the conversation, with threads, as one Slack-style HTML page. Nothing reaches Slack, and no token or webhook URL is needed.
+An `html` driver for Laravel's Slack notifications. Like the `log` mail driver, it sends nothing: it renders the conversation, with threads, as one Slack-style HTML page. Your notifications need no changes, and neither a token nor a webhook URL is needed.
 
-The mock replaces only the HTTP transport under [`laravel/slack-notification-channel`](https://github.com/laravel/slack-notification-channel). The channel still builds and sends each payload, so the page shows what Slack would receive. Bot API and webhook routes both work.
+The driver replaces only the HTTP transport under [`laravel/slack-notification-channel`](https://github.com/laravel/slack-notification-channel). The channel still builds and sends each payload, so the page shows what Slack would receive. Bot API and webhook routes both work.
 
 ## Install
 
-Requires PHP 8.4 and Laravel 13. Add the repository to the app's `composer.json`:
-
-```json
-"repositories": [
-    { "type": "vcs", "url": "https://github.com/ejonasson/html-slack-mock-driver.git" }
-]
-```
+Requires PHP 8.4+ and Laravel 13. The package is not on Packagist, so add its repository first:
 
 ```bash
-composer require --dev shelterluv/laravel-slack-mock:dev-main
+composer config repositories.slack-mock vcs https://github.com/ejonasson/html-slack-mock-driver.git
+composer require --dev ejonasson/html-slack-mock-driver:dev-main
 ```
 
-Then set `SLACK_DRIVER=mock` in `.env` and restart any queue workers. The package does nothing in production, even if the variable is set there.
+Laravel discovers the package, so there is nothing to register. Choose the driver in `.env`:
+
+```dotenv
+SLACK_DRIVER=html
+```
+
+| Driver | Effect |
+| --- | --- |
+| `slack` (default) | Sends to Slack, as without the package. |
+| `html` | Sends nothing and renders the page. |
+
+Any other name throws an exception when a notification is sent. Production always uses `slack`, so a stray setting cannot swallow real alerts. Restart queue workers after changing the driver.
+
+## Configure
+
+```bash
+php artisan vendor:publish --tag=slack-notifications-config
+```
+
+This creates `config/slack-notifications.php`, which sets the driver and the directory the page is written to (`SLACK_HTML_PATH`, by default `storage/app/slack-mock`).
+
+With the `html` driver, a blank `services.slack.notifications.bot_user_oauth_token`, and a blank `url` in any other `services.slack.*` entry, get placeholder values so notifications that check for them still send.
 
 ## Hold a conversation
 
@@ -51,7 +67,11 @@ A `ts` that does not start a thread in that channel fails with `thread_not_found
 
 ## Test
 
+`SlackMock::enable()` switches to the `html` driver for the current test:
+
 ```php
+use Ejonasson\SlackMock\SlackMock;
+
 $slack = SlackMock::enable($directory);
 
 $user->notify(new SomeNotification);
@@ -61,10 +81,6 @@ expect($slack->messages()->last()['payload']['text'])->toBe('Yes, go ahead');
 ```
 
 Give each test its own temporary directory, because parallel tests would share the default one. `Notification::fake()` stops notifications before they reach the mock, so do not combine them.
-
-## Configure
-
-Publish the config with `php artisan vendor:publish --tag=slack-mock-config` to change where the page is written. The mock fills in a blank `services.slack.notifications.bot_user_oauth_token`, and a blank `url` in any other `services.slack.*` entry.
 
 ## What the page shows
 
@@ -84,3 +100,7 @@ composer format
 `resources/data/emoji.json` is derived from [emoji-data](https://github.com/iamcal/emoji-data) v15.1.2, under the license in `resources/data/LICENSE-emoji-data`.
 
 The package includes a [Laravel Boost](https://github.com/laravel/boost) skill in `resources/boost/skills` that teaches coding agents to use the mock.
+
+## License
+
+Released under the [MIT license](LICENSE).

@@ -5,17 +5,17 @@ description: "Send Slack notifications to a local mock and render the conversati
 
 # Slack mock
 
-`SLACK_DRIVER=mock` replaces the HTTP transport under Laravel's Slack channels, for both the bot API and webhooks. Missing tokens and webhook URLs are filled in, nothing reaches Slack, and production ignores it. Every send rewrites `storage/app/slack-mock/index.html`, one self-contained page.
+`SLACK_DRIVER=html` replaces the HTTP transport under Laravel's Slack channels, for both the bot API and webhooks. Missing tokens and webhook URLs are filled in, nothing reaches Slack, and production ignores it. The setting is `driver` in `config/slack-notifications.php`. Every send rewrites `storage/app/slack-mock/index.html`, one self-contained page.
 
 ## Hold a conversation
 
 ```bash
 php artisan slack-mock:reset
-SLACK_DRIVER=mock php artisan tinker --execute 'Notification::route("slack", "dev-hotleads")->notify(new App\Notifications\SomeNotification(...));'
+SLACK_DRIVER=html php artisan tinker --execute 'Notification::route("slack", "dev-hotleads")->notify(new App\Notifications\SomeNotification(...));'
 php artisan slack-mock:post "Can you resend that?" --as="Dana Reyes" --thread=latest
 ```
 
-- To send from the running app, set `SLACK_DRIVER=mock` in `.env` and use the feature. Restart queue workers.
+- To send from the running app, set `SLACK_DRIVER=html` in `.env` and use the feature. Restart queue workers.
 - `slack-mock:post` prints the `ts`. Without `--as` it posts as the app. `--blocks=file.json` takes Block Kit Builder JSON, for a message no notification sends yet.
 - A notification replies in a thread with `->threadTimestamp($ts)`. Feature code reads the `ts` of a sent message from `NotificationSent::$response->json('ts')`. Webhooks return no `ts`, as in Slack.
 - An unknown `thread_ts`, or a reply's own `ts`, fails with `thread_not_found`.

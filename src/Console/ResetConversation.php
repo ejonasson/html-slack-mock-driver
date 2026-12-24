@@ -1,9 +1,9 @@
 <?php
 
-namespace Shelterluv\SlackMock\Console;
+namespace Ejonasson\SlackMock\Console;
 
+use Ejonasson\SlackMock\SlackMock;
 use Illuminate\Console\Command;
-use Shelterluv\SlackMock\SlackMock;
 
 class ResetConversation extends Command
 {

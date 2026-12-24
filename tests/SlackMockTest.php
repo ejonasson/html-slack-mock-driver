@@ -2,7 +2,8 @@
 
 use Dom\Element;
 use Dom\HTMLDocument;
-use Illuminate\Notifications\Channels\SlackWebhookChannel;
+use Ejonasson\SlackMock\SlackMarkup;
+use Ejonasson\SlackMock\SlackMock;
 use Illuminate\Notifications\Events\NotificationSent;
 use Illuminate\Notifications\Messages\SlackAttachment;
 use Illuminate\Notifications\Messages\SlackMessage as LegacySlackMessage;
@@ -11,15 +12,12 @@ use Illuminate\Notifications\Slack\BlockKit\Blocks\ActionsBlock;
 use Illuminate\Notifications\Slack\BlockKit\Blocks\ContextBlock;
 use Illuminate\Notifications\Slack\BlockKit\Blocks\SectionBlock;
 use Illuminate\Notifications\Slack\BlockKit\Elements\ImageElement;
-use Illuminate\Notifications\Slack\SlackChannel;
 use Illuminate\Notifications\Slack\SlackMessage;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Notification;
 use Illuminate\Support\Str;
-use Shelterluv\SlackMock\SlackMarkup;
-use Shelterluv\SlackMock\SlackMock;
-use Shelterluv\SlackMock\SlackMockServiceProvider;
 
 use function Pest\Laravel\artisan;
 
@@ -220,20 +218,26 @@ it('replies to the latest thread and resets from the command line', function () 
     expect($this->slack->messages())->toBeEmpty();
 });
 
-it('only replaces the real transport when configured outside production', function (string $environment, ?string $driver, bool $isMocked) {
-    foreach ([SlackMock::class, SlackChannel::class, SlackWebhookChannel::class] as $class) {
-        app()->offsetUnset($class);
-    }
-
-    config(['slack-mock.driver' => $driver]);
+it('delivers through the driver the config names when each message is sent', function (string $environment, string $driver, bool $reachesSlack) {
+    Http::fake(['slack.com/*' => Http::response(['ok' => true])]);
     app()->detectEnvironment(fn (): string => $environment);
+    config(['slack-notifications.driver' => $driver]);
 
-    (new SlackMockServiceProvider(app()))->boot();
+    sendToSlack((new SlackMessage)->text('Import started'));
 
-    expect(app()->bound(SlackChannel::class))->toBe($isMocked)
-        ->and(app()->bound(SlackWebhookChannel::class))->toBe($isMocked);
+    Http::assertSentCount($reachesSlack ? 1 : 0);
+    expect($this->slack->messages())->toHaveCount($reachesSlack ? 0 : 1);
 })->with([
-    'mock locally' => ['local', 'mock', true],
-    'unset locally' => ['local', null, false],
-    'mock in production' => ['production', 'mock', false],
+    'html' => ['local', 'html', false],
+    'slack' => ['local', 'slack', true],
+    'html in production' => ['production', 'html', true],
 ]);
+
+it('refuses to send when the driver name is unknown', function () {
+    Http::fake();
+    config(['slack-notifications.driver' => 'htlm']);
+
+    expect(fn () => sendToSlack((new SlackMessage)->text('Import started')))
+        ->toThrow(InvalidArgumentException::class, 'Slack driver [htlm] is not supported');
+    Http::assertNothingSent();
+});

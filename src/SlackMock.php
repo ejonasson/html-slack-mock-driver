@@ -1,6 +1,6 @@
 <?php
 
-namespace Shelterluv\SlackMock;
+namespace Ejonasson\SlackMock;
 
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\HandlerStack;
@@ -9,8 +9,6 @@ use GuzzleHttp\Promise\PromiseInterface;
 use GuzzleHttp\Psr7\Response as PsrResponse;
 use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
-use Illuminate\Notifications\Channels\SlackWebhookChannel;
-use Illuminate\Notifications\Slack\SlackChannel;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Config;
 use Illuminate\Support\Facades\File;
@@ -29,22 +27,24 @@ class SlackMock
 {
     private readonly string $directory;
 
-    public function __construct(?string $directory = null)
+    public function __construct()
     {
-        $this->directory = $directory ?? config('slack-mock.path');
+        $this->directory = config('slack-notifications.html.path');
     }
 
+    /**
+     * Switches to the html driver, for a test or anywhere else the config does not already select it.
+     */
     public static function enable(?string $directory = null): self
     {
         if (app()->isProduction()) {
-            throw new LogicException('The Slack mock cannot be enabled in production.');
+            throw new LogicException('The html Slack driver cannot be used in production.');
         }
 
-        $mock = new self($directory);
-
-        app()->instance(self::class, $mock);
-        app()->bind(SlackChannel::class, fn (): SlackChannel => new SlackChannel($mock->webApi()));
-        app()->bind(SlackWebhookChannel::class, fn (): SlackWebhookChannel => new SlackWebhookChannel($mock->webhooks()));
+        config([
+            'slack-notifications.driver' => 'html',
+            'slack-notifications.html.path' => $directory ?? config('slack-notifications.html.path'),
+        ]);
 
         // Notifications skip or fail on a missing credential before they reach the transport.
         if (blank(config('services.slack.notifications.bot_user_oauth_token'))) {
@@ -57,7 +57,7 @@ class SlackMock
             }
         }
 
-        return $mock;
+        return new self;
     }
 
     /**
@@ -113,7 +113,8 @@ class SlackMock
         return $this->directory.'/messages.jsonl';
     }
 
-    private function webApi(): Factory
+    /** @internal */
+    public function webApi(): Factory
     {
         return (new Factory)->fake(function (Request $request) {
             try {
@@ -131,7 +132,8 @@ class SlackMock
         });
     }
 
-    private function webhooks(): GuzzleClient
+    /** @internal */
+    public function webhooks(): GuzzleClient
     {
         return new GuzzleClient(['handler' => HandlerStack::create(function (RequestInterface $request): PromiseInterface {
             $payload = json_decode((string) $request->getBody(), true, flags: JSON_THROW_ON_ERROR);

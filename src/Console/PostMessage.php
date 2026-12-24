@@ -1,11 +1,11 @@
 <?php
 
-namespace Shelterluv\SlackMock\Console;
+namespace Ejonasson\SlackMock\Console;
 
+use Ejonasson\SlackMock\SlackMock;
 use Illuminate\Console\Command;
 use Illuminate\Support\Facades\File;
 use InvalidArgumentException;
-use Shelterluv\SlackMock\SlackMock;
 
 class PostMessage extends Command
 {

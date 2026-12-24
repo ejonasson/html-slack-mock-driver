@@ -1,10 +1,10 @@
 <?php
 
-namespace Shelterluv\SlackMock\Tests;
+namespace Ejonasson\SlackMock\Tests;
 
+use Ejonasson\SlackMock\SlackMockServiceProvider;
 use Illuminate\Notifications\SlackChannelServiceProvider;
 use Orchestra\Testbench\TestCase as BaseTestCase;
-use Shelterluv\SlackMock\SlackMockServiceProvider;
 
 abstract class TestCase extends BaseTestCase
 {

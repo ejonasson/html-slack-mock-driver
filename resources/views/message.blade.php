@@ -1,5 +1,5 @@
 @php
-    use Shelterluv\SlackMock\SlackMarkup;
+    use Ejonasson\SlackMock\SlackMarkup;
 
     $payload = $message['payload'];
     $isApp = $message['user'] === null;

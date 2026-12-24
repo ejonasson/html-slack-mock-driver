@@ -1,5 +1,5 @@
 @php
-    use Shelterluv\SlackMock\SlackMarkup;
+    use Ejonasson\SlackMock\SlackMarkup;
 @endphp
 @switch($block['type'] ?? null)
     @case('header')

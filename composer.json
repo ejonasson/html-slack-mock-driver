@@ -1,7 +1,7 @@
 {
-    "name": "shelterluv/laravel-slack-mock",
-    "description": "Send Laravel Slack notifications to a local mock and render the conversation, with threads, as an HTML page",
-    "license": "proprietary",
+    "name": "ejonasson/html-slack-mock-driver",
+    "description": "An html driver for Laravel Slack notifications that renders the conversation, with threads, as a page instead of sending it",
+    "license": "MIT",
     "type": "library",
     "require": {
         "php": "^8.4",
@@ -18,18 +18,18 @@
     },
     "autoload": {
         "psr-4": {
-            "Shelterluv\\SlackMock\\": "src/"
+            "Ejonasson\\SlackMock\\": "src/"
         }
     },
     "autoload-dev": {
         "psr-4": {
-            "Shelterluv\\SlackMock\\Tests\\": "tests/"
+            "Ejonasson\\SlackMock\\Tests\\": "tests/"
         }
     },
     "extra": {
         "laravel": {
             "providers": [
-                "Shelterluv\\SlackMock\\SlackMockServiceProvider"
+                "Ejonasson\\SlackMock\\SlackMockServiceProvider"
             ]
         }
     },

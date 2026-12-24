@@ -1,5 +1,5 @@
 @php
-    use Shelterluv\SlackMock\SlackMarkup;
+    use Ejonasson\SlackMock\SlackMarkup;
 
     $url = SlackMarkup::safeUrl($element['url'] ?? null);
     $confirm = $element['confirm'] ?? null;
